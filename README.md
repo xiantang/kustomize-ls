@@ -18,6 +18,10 @@ kustomize-ls is a [Language Server Protocol](https://microsoft.github.io/languag
 - **Offline**: no cluster, no network, never runs plugins or external programs.
 - **Live**: unsaved editor buffers count everywhere, including rendering.
 
+![kustomize-ls in Neovim: hover, go to definition, references, rename, diagnostics, rendering and JSON patch completion](docs/demo/demo.gif)
+
+<sub>Recorded with [vhs](https://github.com/charmbracelet/vhs): `docs/demo/setup.sh && vhs docs/demo/demo.tape`.</sub>
+
 <!-- vim-markdown-toc GFM -->
 
 - [Getting Started](#getting-started)
