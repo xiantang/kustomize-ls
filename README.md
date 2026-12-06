@@ -19,12 +19,13 @@ A Language Server for [Kustomize](https://kustomize.io), written in Go. It gives
 | **Diagnostics** | Invalid YAML, duplicate keys, missing files, directories without (or with several) kustomization files, patches naming a directory, circular includes. Updated as you type and when files change on disk. |
 | **Hover** | What an entry resolves to (or why not). Elsewhere, and in plain resource files: which kustomizations reference this file. |
 | **Path completion** | Files and directories while typing a path field. |
+| **JSON patch completion** | In a JSON 6902 patch file (`- op: … path: …`): operation keys, `op` values, and `path`/`from` pointer segments taken from the resources the patch targets (via the referencing kustomization's `target:` selector, following bases). |
 | **Document links** | Clickable entries, for clients that use them. |
 | **Render** | `kustomize-ls.build` command (`:KustomizeBuild` in Neovim): runs the official Kustomize build engine offline. Unsaved buffers are included. |
 
 Common to all features:
 
-- Editing features apply to files named `kustomization.yaml`, `kustomization.yml` or `Kustomization`. Other files only get references and hover.
+- Editing features apply to files named `kustomization.yaml`, `kustomization.yml` or `Kustomization`. Other files get references and hover, plus completion in JSON patch files.
 - Unsaved buffers take priority over disk.
 - Positions are UTF-16 correct.
 - Remote resources (`https://…`, `git@…`, `github.com/…?ref=…`) are recognized and never fetched.

@@ -369,3 +369,31 @@ func FuzzParse(f *testing.F) {
 		}
 	})
 }
+
+func TestParsePatchTargets(t *testing.T) {
+	src := "patches:\n" +
+		"  - path: a.yaml\n" +
+		"    target:\n" +
+		"      group: apps\n" +
+		"      version: v1\n" +
+		"      kind: Deployment\n" +
+		"      name: web-.*\n" +
+		"      namespace: prod\n" +
+		"  - path: b.yaml\n" +
+		"patchesJson6902:\n" +
+		"  - target: {kind: Service, name: svc}\n" +
+		"    path: c.yaml\n"
+	f := mustParse(t, src)
+	if len(f.Refs) != 3 {
+		t.Fatalf("got %+v", f.Refs)
+	}
+	if got, want := *f.Refs[0].Target, (Selector{"apps", "v1", "Deployment", "web-.*", "prod"}); got != want {
+		t.Errorf("target 0 = %+v", got)
+	}
+	if f.Refs[1].Target != nil {
+		t.Errorf("target 1 = %+v, want nil", f.Refs[1].Target)
+	}
+	if got := f.Refs[2].Target; got == nil || got.Kind != "Service" || got.Name != "svc" {
+		t.Errorf("target 2 = %+v", got)
+	}
+}

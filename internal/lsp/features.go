@@ -36,6 +36,23 @@ func (s *Server) kustomizationAt(u lspuri.URI, pos protocol.Position) (path stri
 	return path, content, version, offset, ok
 }
 
+// yamlAt is kustomizationAt for any other YAML file.
+func (s *Server) yamlAt(u lspuri.URI, pos protocol.Position) (path string, content []byte, offset int, ok bool) {
+	path, err := uri.ToPath(string(u))
+	if err != nil || kustomize.IsKustomizationFile(path) {
+		return "", nil, 0, false
+	}
+	if ext := strings.ToLower(filepath.Ext(path)); ext != ".yaml" && ext != ".yml" {
+		return "", nil, 0, false
+	}
+	content, _, err = s.read(path)
+	if err != nil {
+		return "", nil, 0, false
+	}
+	offset, ok = document.NewMapper(content).Offset(pos.Line, pos.Character)
+	return path, content, offset, ok
+}
+
 func toRange(m *document.Mapper, start, end int) protocol.Range {
 	sl, sc := m.Position(start)
 	el, ec := m.Position(end)
@@ -145,6 +162,9 @@ func (s *Server) DocumentLink(_ context.Context, params *protocol.DocumentLinkPa
 func (s *Server) Completion(_ context.Context, params *protocol.CompletionParams) (protocol.CompletionResult, error) {
 	path, content, _, offset, ok := s.kustomizationAt(params.TextDocument.URI, params.Position)
 	if !ok {
+		if path, content, offset, ok := s.yamlAt(params.TextDocument.URI, params.Position); ok {
+			return s.patchCompletion(path, content, offset), nil
+		}
 		return nil, nil
 	}
 	ctx, ok := complete.At(content, offset)

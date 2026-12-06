@@ -996,3 +996,67 @@ func TestCompletion(t *testing.T) {
 		t.Errorf("non-path field: got %v", got)
 	}
 }
+
+func TestPatchCompletion(t *testing.T) {
+	h := newHarness(t)
+	dir := t.TempDir()
+	write := func(p, content string) string {
+		full := filepath.Join(dir, p)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return full
+	}
+	write("base/kustomization.yaml", "resources: [deployment.yaml]\n")
+	write("base/deployment.yaml", "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  replicas: 1\n  template:\n    spec:\n      containers:\n        - name: app\n")
+	write("app/kustomization.yaml", "resources: [../base]\npatches:\n  - path: patch.yaml\n    target:\n      kind: Deployment\n      name: web\n")
+	p := write("app/patch.yaml", "")
+
+	complete := func(text string, line, char uint32) []string {
+		t.Helper()
+		h.open(p, 1, text)
+		res, err := h.server.Completion(h.ctx, &protocol.CompletionParams{TextDocumentPositionParams: protocol.TextDocumentPositionParams{
+			TextDocument: protocol.TextDocumentIdentifier{URI: fileURI(p)},
+			Position:     protocol.Position{Line: line, Character: char},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		items, _ := res.(protocol.CompletionItemSlice)
+		var out []string
+		for _, it := range items {
+			te := it.TextEdit.(*protocol.TextEdit)
+			out = append(out, fmt.Sprintf("%s@%d-%d", te.NewText, te.Range.Start.Character, te.Range.End.Character))
+		}
+		return out
+	}
+
+	if got, want := complete("- op: replace\n  pa\n", 1, 4), []string{"path: @2-4", "value: @2-4", "from: @2-4"}; !slices.Equal(got, want) {
+		t.Errorf("keys: got %v, want %v", got, want)
+	}
+	if got := complete("- op: r\n", 0, 7); len(got) != 6 || got[2] != "replace@6-7" {
+		t.Errorf("ops: got %v", got)
+	}
+	if got, want := complete("- op: replace\n  path: \n", 1, 8), []string{"/apiVersion@8-8", "/kind@8-8", "/metadata@8-8", "/spec@8-8"}; !slices.Equal(got, want) {
+		t.Errorf("root pointer: got %v, want %v", got, want)
+	}
+	if got, want := complete("- op: replace\n  path: /spec/re\n", 1, 16), []string{"replicas@14-16", "template@14-16"}; !slices.Equal(got, want) {
+		t.Errorf("nested pointer: got %v, want %v", got, want)
+	}
+	if got, want := complete("- op: add\n  path: /spec/template/spec/containers/\n", 1, 39), []string{"0@39-39", "-@39-39"}; !slices.Equal(got, want) {
+		t.Errorf("list pointer: got %v, want %v", got, want)
+	}
+	// A YAML file that is neither referenced as a patch nor looks like one.
+	other := write("app/deployment.yaml", "")
+	h.open(other, 1, "kind: Deployment\nmet\n")
+	res, _ := h.server.Completion(h.ctx, &protocol.CompletionParams{TextDocumentPositionParams: protocol.TextDocumentPositionParams{
+		TextDocument: protocol.TextDocumentIdentifier{URI: fileURI(other)},
+		Position:     protocol.Position{Line: 1, Character: 3},
+	}})
+	if res != nil {
+		t.Errorf("plain resource: got %v", res)
+	}
+}

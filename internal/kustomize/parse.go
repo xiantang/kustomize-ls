@@ -69,6 +69,28 @@ type Ref struct {
 	// Start and End are the byte offsets of the scalar token in the source,
 	// including any surrounding quotes. End is exclusive.
 	Start, End int
+	// Target is the `target:` selector of a patches/patchesJson6902 entry,
+	// if it has one.
+	Target *Selector
+}
+
+// Selector is a patch target selector. Name and Namespace are regular
+// expressions in Kustomize; empty fields match anything.
+type Selector struct {
+	Group, Version, Kind, Name, Namespace string
+}
+
+func selectorOf(n *yaml.Node) *Selector {
+	if n == nil || n.Kind != yaml.MappingNode {
+		return nil
+	}
+	get := func(k string) string {
+		if v := mappingValue(n, k); v != nil && v.Kind == yaml.ScalarNode {
+			return v.Value
+		}
+		return ""
+	}
+	return &Selector{Group: get("group"), Version: get("version"), Kind: get("kind"), Name: get("name"), Namespace: get("namespace")}
 }
 
 // Span is a range of source text with its decoded value.
@@ -189,7 +211,11 @@ func Parse(content []byte) (f *File, err error) {
 			addList(field, val, false)
 		case FieldPatches, FieldPatchesJson6902, FieldReplacements:
 			for _, item := range items(val) {
+				n := len(f.Refs)
 				add(field, mappingValue(item, "path"), "")
+				if len(f.Refs) > n && field != FieldReplacements {
+					f.Refs[n].Target = selectorOf(mappingValue(item, "target"))
+				}
 			}
 		case FieldConfigMapGenerator, FieldSecretGenerator:
 			for _, item := range items(val) {
