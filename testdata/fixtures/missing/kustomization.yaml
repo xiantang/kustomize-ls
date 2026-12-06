@@ -1,0 +1,7 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - does-not-exist.yaml
+  - no-kustomization
+  - https://github.com/kubernetes-sigs/kustomize//examples/helloWorld?ref=v5.0.0
+  - github.com/org/repo/base?ref=v1

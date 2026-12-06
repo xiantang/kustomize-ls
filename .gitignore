@@ -1,0 +1,4 @@
+/kustomize-ls
+/dist/
+*.test
+*.out
