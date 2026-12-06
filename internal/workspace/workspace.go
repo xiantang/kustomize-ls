@@ -179,6 +179,15 @@ func Roots(workspaceRoots []string, file string) []string {
 	return []string{filepath.Dir(file)}
 }
 
+// Within reports whether path is root or inside it, lexically.
+func Within(path, root string) bool { return within(path, root) }
+
+// Load returns the content and parse of a kustomization file, using the
+// cache. Open buffers are always read live.
+func (ix *Index) Load(path string, fsys FS) ([]byte, *kustomize.File, error) {
+	return ix.load(path, fsys)
+}
+
 func within(path, root string) bool {
 	rel, err := filepath.Rel(root, path)
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))

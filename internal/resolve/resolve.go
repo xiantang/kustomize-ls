@@ -93,6 +93,12 @@ func File(kustomizationDir, value string, fs FS) (string, error) {
 	return "", notFound(value)
 }
 
+// LocalPath returns the cleaned absolute path a local reference names,
+// without checking that it exists. Remote references return ErrRemote.
+func LocalPath(kustomizationDir, value string) (string, error) {
+	return localPath(kustomizationDir, value)
+}
+
 // localPath turns a reference into a cleaned absolute path, converting
 // file:// URIs and rejecting remote references.
 func localPath(kustomizationDir, value string) (string, error) {

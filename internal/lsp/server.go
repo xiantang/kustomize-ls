@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"path/filepath"
+	"slices"
 	"sync"
 
 	"go.lsp.dev/jsonrpc2"
@@ -42,6 +43,7 @@ type Server struct {
 	index        *workspace.Index
 	client       protocol.Client // server -> client calls
 	watchDynamic bool            // client supports dynamic didChangeWatchedFiles registration
+	renameFiles  bool            // client applies file renames in workspace edits
 }
 
 // parsed is a successful parse together with the content it came from, so a
@@ -100,9 +102,16 @@ func (s *Server) Initialize(_ context.Context, params *protocol.InitializeParams
 	if ws := params.Capabilities.Workspace; ws != nil && ws.DidChangeWatchedFiles != nil && ws.DidChangeWatchedFiles.DynamicRegistration != nil {
 		dynamic = *ws.DidChangeWatchedFiles.DynamicRegistration
 	}
+	renameFiles := false
+	// Resource operations only exist inside documentChanges, so advertising
+	// them implies documentChanges support (Neovim sets only the former).
+	if ws := params.Capabilities.Workspace; ws != nil && ws.WorkspaceEdit != nil {
+		renameFiles = slices.Contains(ws.WorkspaceEdit.ResourceOperations, protocol.ResourceOperationKindRename)
+	}
 	s.mu.Lock()
 	s.roots = roots
 	s.watchDynamic = dynamic
+	s.renameFiles = renameFiles
 	// Directory scans can be cached only if the client reports file
 	// creation and deletion; otherwise every query rescans.
 	s.index = workspace.NewIndex(dynamic)
@@ -124,6 +133,7 @@ func (s *Server) Initialize(_ context.Context, params *protocol.InitializeParams
 			CompletionProvider: &protocol.CompletionOptions{
 				TriggerCharacters: []string{"/", " ", "="},
 			},
+			RenameProvider: &protocol.RenameOptions{PrepareProvider: &prepareRename},
 			ExecuteCommandProvider: protocol.ExecuteCommandOptions{
 				Commands: []string{CommandBuild},
 			},

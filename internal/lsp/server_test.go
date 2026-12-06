@@ -95,6 +95,9 @@ func newHarness(t *testing.T, roots ...string) *harness {
 	params := &protocol.InitializeParams{Capabilities: protocol.ClientCapabilities{
 		Workspace: &protocol.WorkspaceClientCapabilities{
 			DidChangeWatchedFiles: &protocol.DidChangeWatchedFilesClientCapabilities{DynamicRegistration: &dynamic},
+			WorkspaceEdit: &protocol.WorkspaceEditClientCapabilities{
+				ResourceOperations: []protocol.ResourceOperationKind{protocol.ResourceOperationKindRename},
+			},
 		},
 	}}
 	if len(roots) > 0 {
@@ -1058,5 +1061,74 @@ func TestPatchCompletion(t *testing.T) {
 	}})
 	if res != nil {
 		t.Errorf("plain resource: got %v", res)
+	}
+}
+
+func TestRename(t *testing.T) {
+	dir := t.TempDir()
+	h := newHarness(t, dir)
+	write := func(p, content string) string {
+		full := filepath.Join(dir, p)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return full
+	}
+	k := write("app/kustomization.yaml", "resources:\n  - deployment.yaml\n  - \"service.yaml\"\n")
+	write("app/service.yaml", "kind: Service\n")
+	write("app/deployment.yaml", "kind: Deployment\n")
+	write("overlay/kustomization.yaml", "resources:\n  - ../app/service.yaml\n")
+	h.open(k, 3, "resources:\n  - deployment.yaml\n  - \"service.yaml\"\n")
+	pos := protocol.TextDocumentPositionParams{TextDocument: protocol.TextDocumentIdentifier{URI: fileURI(k)}, Position: protocol.Position{Line: 2, Character: 8}}
+
+	prep, err := h.server.PrepareRename(h.ctx, &protocol.PrepareRenameParams{TextDocumentPositionParams: pos})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ph, ok := prep.(*protocol.PrepareRenamePlaceholder)
+	if !ok || ph.Placeholder != "service.yaml" || ph.Range.Start.Character != 5 || ph.Range.End.Character != 17 {
+		t.Fatalf("prepare = %#v", prep)
+	}
+
+	edit, err := h.server.Rename(h.ctx, &protocol.RenameParams{TextDocumentPositionParams: pos, NewName: "svc.yaml"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, c := range edit.DocumentChanges {
+		switch c := c.(type) {
+		case *protocol.TextDocumentEdit:
+			v := "null"
+			if c.TextDocument.Version != nil {
+				v = fmt.Sprint(*c.TextDocument.Version)
+			}
+			for _, e := range c.Edits {
+				te := e.(*protocol.TextEdit)
+				got = append(got, fmt.Sprintf("edit %s@%s %d:%d-%d %s", filepath.Base(filepath.Dir(string(c.TextDocument.URI))), v, te.Range.Start.Line, te.Range.Start.Character, te.Range.End.Character, te.NewText))
+			}
+		case *protocol.RenameFile:
+			got = append(got, fmt.Sprintf("rename %s -> %s", filepath.Base(string(c.OldURI)), filepath.Base(string(c.NewURI))))
+		}
+	}
+	want := []string{
+		`edit app@3 2:4-18 "svc.yaml"`,
+		`edit overlay@null 1:4-23 ../app/svc.yaml`,
+		`rename service.yaml -> svc.yaml`,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+
+	// Not on an entry: nothing to rename. Errors carry a reason.
+	pos.Position = protocol.Position{Line: 0, Character: 2}
+	if prep, err := h.server.PrepareRename(h.ctx, &protocol.PrepareRenameParams{TextDocumentPositionParams: pos}); prep != nil || err != nil {
+		t.Errorf("off entry: %v, %v", prep, err)
+	}
+	pos.Position = protocol.Position{Line: 1, Character: 6}
+	if _, err := h.server.Rename(h.ctx, &protocol.RenameParams{TextDocumentPositionParams: pos, NewName: "service.yaml"}); err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Errorf("existing target: %v", err)
 	}
 }
