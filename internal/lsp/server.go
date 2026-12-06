@@ -11,10 +11,12 @@ import (
 
 	"go.lsp.dev/jsonrpc2"
 	"go.lsp.dev/protocol"
+	lspuri "go.lsp.dev/uri"
 
 	"github.com/xiantang/kustomize-ls/internal/document"
 	"github.com/xiantang/kustomize-ls/internal/kustomize"
 	"github.com/xiantang/kustomize-ls/internal/uri"
+	"github.com/xiantang/kustomize-ls/internal/workspace"
 )
 
 // Name is the server name reported to clients.
@@ -32,7 +34,14 @@ type Server struct {
 	mu       sync.Mutex
 	lastGood map[string]parsed // path -> last successful parse
 	conn     jsonrpc2.Conn
-	roots    []string // workspace roots from initialize
+	roots    []string              // workspace roots from initialize
+	uris     map[string]lspuri.URI // open document path -> URI as the client sent it
+
+	dirty chan struct{} // signals the diagnostics worker
+
+	index        *workspace.Index
+	client       protocol.Client // server -> client calls
+	watchDynamic bool            // client supports dynamic didChangeWatchedFiles registration
 }
 
 // parsed is a successful parse together with the content it came from, so a
@@ -56,16 +65,21 @@ func New(version string, logger *log.Logger) *Server {
 		logger:   logger,
 		store:    document.NewStore(),
 		lastGood: make(map[string]parsed),
+		index:    workspace.NewIndex(false),
+		uris:     make(map[string]lspuri.URI),
+		dirty:    make(chan struct{}, 1),
 	}
 }
 
 // Serve runs the server on rwc until the connection closes or the client
 // sends `exit`.
 func (s *Server) Serve(ctx context.Context, rwc io.ReadWriteCloser) error {
-	_, conn := newConn(ctx, s, jsonrpc2.NewStream(rwc))
+	_, conn, client := newConn(ctx, s, jsonrpc2.NewStream(rwc))
 	s.mu.Lock()
 	s.conn = conn
+	s.client = client
 	s.mu.Unlock()
+	go s.diagnosticsLoop(ctx, client, conn.Done())
 
 	select {
 	case <-ctx.Done():
@@ -82,8 +96,16 @@ func (s *Server) Serve(ctx context.Context, rwc io.ReadWriteCloser) error {
 // encoding.
 func (s *Server) Initialize(_ context.Context, params *protocol.InitializeParams) (*protocol.InitializeResult, error) {
 	roots := workspaceRoots(params)
+	dynamic := false
+	if ws := params.Capabilities.Workspace; ws != nil && ws.DidChangeWatchedFiles != nil && ws.DidChangeWatchedFiles.DynamicRegistration != nil {
+		dynamic = *ws.DidChangeWatchedFiles.DynamicRegistration
+	}
 	s.mu.Lock()
 	s.roots = roots
+	s.watchDynamic = dynamic
+	// Directory scans can be cached only if the client reports file
+	// creation and deletion; otherwise every query rescans.
+	s.index = workspace.NewIndex(dynamic)
 	s.mu.Unlock()
 	s.logger.Printf("workspace roots: %v", roots)
 
@@ -95,8 +117,16 @@ func (s *Server) Initialize(_ context.Context, params *protocol.InitializeParams
 				OpenClose: &openClose,
 				Change:    &change,
 			},
-			DefinitionProvider: protocol.Boolean(true),
-			ReferencesProvider: protocol.Boolean(true),
+			DefinitionProvider:   protocol.Boolean(true),
+			ReferencesProvider:   protocol.Boolean(true),
+			HoverProvider:        protocol.Boolean(true),
+			DocumentLinkProvider: &protocol.DocumentLinkOptions{},
+			CompletionProvider: &protocol.CompletionOptions{
+				TriggerCharacters: []string{"/", " ", "="},
+			},
+			ExecuteCommandProvider: protocol.ExecuteCommandOptions{
+				Commands: []string{CommandBuild},
+			},
 		},
 		ServerInfo: protocol.ServerInfo{
 			Name:    Name,
@@ -105,8 +135,45 @@ func (s *Server) Initialize(_ context.Context, params *protocol.InitializeParams
 	}, nil
 }
 
-// Initialized is a no-op.
-func (s *Server) Initialized(context.Context, *protocol.InitializedParams) error { return nil }
+// watchRegistration asks the client to report files created or deleted
+// anywhere (a reference may start or stop resolving) and changes to
+// kustomization files (includes, and so cycles, may change).
+const watchRegistration = `{"watchers":[` +
+	`{"globPattern":"**/*","kind":5},` +
+	`{"globPattern":"**/{kustomization.yaml,kustomization.yml,Kustomization}","kind":7}]}`
+
+// Initialized registers file watching when the client supports it.
+func (s *Server) Initialized(ctx context.Context, _ *protocol.InitializedParams) error {
+	s.mu.Lock()
+	client, dynamic := s.client, s.watchDynamic
+	s.mu.Unlock()
+	if client == nil || !dynamic {
+		return nil
+	}
+	// This handler runs on the read loop; a request back to the client must
+	// not block it, or the client's response could never be read.
+	go func() {
+		err := client.RegisterCapability(context.WithoutCancel(ctx), &protocol.RegistrationParams{
+			Registrations: []protocol.Registration{{
+				ID:              "kustomize-ls-watch",
+				Method:          protocol.MethodWorkspaceDidChangeWatchedFiles,
+				RegisterOptions: protocol.LSPAny(watchRegistration),
+			}},
+		})
+		if err != nil {
+			s.logger.Printf("register file watching: %v", err)
+		}
+	}()
+	return nil
+}
+
+// DidChangeWatchedFiles drops cached directory scans and re-checks
+// diagnostics after files change on disk.
+func (s *Server) DidChangeWatchedFiles(context.Context, *protocol.DidChangeWatchedFilesParams) error {
+	s.workspaceIndex().InvalidateFiles()
+	s.scheduleDiagnostics()
+	return nil
+}
 
 // Shutdown is a no-op: the server holds no external resources.
 func (s *Server) Shutdown(context.Context) error { return nil }
@@ -150,4 +217,19 @@ func workspaceRoots(params *protocol.InitializeParams) []string {
 		}
 	}
 	return roots
+}
+
+func uriFromPath(path string) string { return uri.FromPath(path) }
+
+func (s *Server) workspaceIndex() *workspace.Index {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.index
+}
+
+// rootsFor returns the directories to scan for a query about path.
+func (s *Server) rootsFor(path string) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return workspace.Roots(s.roots, path)
 }

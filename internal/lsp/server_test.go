@@ -2,6 +2,7 @@ package lsp
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"os"
@@ -25,7 +26,54 @@ type harness struct {
 	t      *testing.T
 	ctx    context.Context
 	server protocol.Server // client-side dispatcher to the server
+	client *recordingClient
 	done   chan error
+}
+
+// recordingClient records textDocument/publishDiagnostics notifications.
+type recordingClient struct {
+	protocol.UnimplementedClient
+	mu    sync.Mutex
+	diags map[string][]protocol.Diagnostic // path -> latest diagnostics
+	count map[string]int                   // path -> number of publishes
+	regs  []protocol.Registration
+}
+
+func (c *recordingClient) RegisterCapability(_ context.Context, p *protocol.RegistrationParams) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.regs = append(c.regs, p.Registrations...)
+	return nil
+}
+
+func (c *recordingClient) PublishDiagnostics(_ context.Context, p *protocol.PublishDiagnosticsParams) error {
+	path, err := uri.ToPath(string(p.URI))
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.diags[path] = p.Diagnostics
+	c.count[path]++
+	return nil
+}
+
+// waitDiagnostics waits until the latest diagnostics for path satisfy ok.
+func (h *harness) waitDiagnostics(path string, ok func([]protocol.Diagnostic) bool) []protocol.Diagnostic {
+	h.t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		h.client.mu.Lock()
+		d, seen := h.client.diags[path]
+		h.client.mu.Unlock()
+		if seen && ok(d) {
+			return d
+		}
+		if time.Now().After(deadline) {
+			h.t.Fatalf("diagnostics for %s: timed out; last %+v", path, d)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 func newHarness(t *testing.T, roots ...string) *harness {
@@ -38,11 +86,17 @@ func newHarness(t *testing.T, roots ...string) *harness {
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(ctx, a) }()
 
-	_, conn, dispatcher := protocol.NewClient(ctx, protocol.UnimplementedClient{}, jsonrpc2.NewStream(b))
+	rc := &recordingClient{diags: map[string][]protocol.Diagnostic{}, count: map[string]int{}}
+	_, conn, dispatcher := protocol.NewClient(ctx, rc, jsonrpc2.NewStream(b))
 	t.Cleanup(func() { _ = conn.Close() })
 
-	h := &harness{t: t, ctx: ctx, server: dispatcher, done: done}
-	params := &protocol.InitializeParams{}
+	h := &harness{t: t, ctx: ctx, server: dispatcher, client: rc, done: done}
+	dynamic := true
+	params := &protocol.InitializeParams{Capabilities: protocol.ClientCapabilities{
+		Workspace: &protocol.WorkspaceClientCapabilities{
+			DidChangeWatchedFiles: &protocol.DidChangeWatchedFilesClientCapabilities{DynamicRegistration: &dynamic},
+		},
+	}}
 	if len(roots) > 0 {
 		folders := make([]protocol.WorkspaceFolder, len(roots))
 		for i, r := range roots {
@@ -56,6 +110,9 @@ func newHarness(t *testing.T, roots ...string) *harness {
 	}
 	if res.Capabilities.DefinitionProvider != protocol.Boolean(true) {
 		t.Fatalf("definitionProvider = %#v", res.Capabilities.DefinitionProvider)
+	}
+	if !slices.Contains(res.Capabilities.ExecuteCommandProvider.Commands, CommandBuild) {
+		t.Fatalf("executeCommandProvider = %+v", res.Capabilities.ExecuteCommandProvider)
 	}
 	if res.Capabilities.ReferencesProvider != protocol.Boolean(true) {
 		t.Fatalf("referencesProvider = %#v", res.Capabilities.ReferencesProvider)
@@ -173,6 +230,19 @@ func TestDefinitionFromDisk(t *testing.T) {
 		{"patchesJson6902 path", "patches/kustomization.yaml", "json_patch.yaml", "patches/json_patch.yaml"},
 		{"patchesStrategicMerge entry", "patches/kustomization.yaml", "strategic.yaml", "patches/strategic.yaml"},
 		{"resources next to patches", "patches/kustomization.yaml", "deployment.yaml", "patches/deployment.yaml"},
+		{"bases dir", "fields/app/kustomization.yaml", "../legacy", "fields/legacy/kustomization.yaml"},
+		{"components dir", "fields/app/kustomization.yaml", "../components/monitoring", "fields/components/monitoring/kustomization.yaml"},
+		{"crds file", "fields/app/kustomization.yaml", "crds/thing.yaml", "fields/app/crds/thing.yaml"},
+		{"configurations file", "fields/app/kustomization.yaml", "kustomizeconfig.yaml", "fields/app/kustomizeconfig.yaml"},
+		{"generators file", "fields/app/kustomization.yaml", "gen.yaml", "fields/app/gen.yaml"},
+		{"transformers file", "fields/app/kustomization.yaml", "labels.yaml", "fields/app/labels.yaml"},
+		{"replacements path", "fields/app/kustomization.yaml", "replacement.yaml", "fields/app/replacement.yaml"},
+		{"configMapGenerator files", "fields/app/kustomization.yaml", "app.properties", "fields/app/app.properties"},
+		{"configMapGenerator key=path", "fields/app/kustomization.yaml", "configs/prod.json", "fields/app/configs/prod.json"},
+		{"configMapGenerator envs", "fields/app/kustomization.yaml", "app.env", "fields/app/app.env"},
+		{"secretGenerator env", "fields/app/kustomization.yaml", "secret.env", "fields/app/secret.env"},
+		{"helmCharts valuesFile", "fields/app/kustomization.yaml", "values.yaml", "fields/app/values.yaml"},
+		{"openapi path", "fields/app/kustomization.yaml", "schema.json", "fields/app/schema.json"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -206,6 +276,7 @@ func TestDefinitionNull(t *testing.T) {
 		{"patch path is a directory", "patches/kustomization.yaml", "patchdir", 0},
 		{"path inside inline patch", "patches/kustomization.yaml", "/spec/replicas", 2},
 		{"patches path key", "patches/kustomization.yaml", "path: increase", 1},
+		{"key part of key=path", "fields/app/kustomization.yaml", "config.json=", 2},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -541,9 +612,16 @@ func TestReferences(t *testing.T) {
 		})
 	}
 
-	t.Run("non-kustomization file", func(t *testing.T) {
-		if got := h.references(root, fixture(t, "basic/base/deployment.yaml"), 0, 0); len(got) != 0 {
-			t.Errorf("got %v", got)
+	t.Run("plain resource file: which kustomizations include it", func(t *testing.T) {
+		got := h.references(root, fixture(t, "basic/base/deployment.yaml"), 0, 0)
+		if want := []string{"basic/base/kustomization.yaml:3:4-19"}; !slices.Equal(got, want) {
+			t.Errorf("got %v, want %v", got, want)
+		}
+		if got := h.references(root, fixture(t, "patches/set_memory.yaml"), 0, 0); !slices.Equal(got, []string{"patches/kustomization.yaml:6:10-27"}) {
+			t.Errorf("patch file: got %v", got)
+		}
+		if got := h.references(root, fixture(t, "basic/overlays/dev/kustomization.yaml"), 0, 0); len(got) != 0 {
+			t.Errorf("unreferenced: got %v", got)
 		}
 	})
 
@@ -583,5 +661,338 @@ func TestReferencesWithoutWorkspaceFolders(t *testing.T) {
 	want := []string{"deep/x/y/z/kustomization.yaml:0:12-28", "overlays/a/kustomization.yaml:0:12-22"}
 	if !slices.Equal(got, want) {
 		t.Errorf("got %v\nwant %v", got, want)
+	}
+}
+
+func diagSummary(d []protocol.Diagnostic) []string {
+	out := make([]string, len(d))
+	for i, x := range d {
+		code, _ := x.Code.(protocol.String)
+		out[i] = fmt.Sprintf("%d:%d-%d %s", x.Range.Start.Line, x.Range.Start.Character, x.Range.End.Character, code)
+	}
+	return out
+}
+
+func TestDiagnostics(t *testing.T) {
+	h := newHarness(t)
+	dir := t.TempDir()
+	k := filepath.Join(dir, "kustomization.yaml")
+	if err := os.WriteFile(filepath.Join(dir, "ok.yaml"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Problems are reported with exact UTF-16 ranges.
+	h.open(k, 1, "resources:\n  - ok.yaml\n  - 日本.yaml\n")
+	got := h.waitDiagnostics(k, func(d []protocol.Diagnostic) bool { return len(d) == 1 })
+	if s := diagSummary(got); s[0] != "2:4-11 not-found" {
+		t.Fatalf("got %v", s)
+	}
+	if got[0].Severity != protocol.DiagnosticSeverityError {
+		t.Errorf("severity %v", got[0].Severity)
+	}
+
+	// Fixing the buffer clears them.
+	h.change(k, 2, "resources:\n  - ok.yaml\n")
+	h.waitDiagnostics(k, func(d []protocol.Diagnostic) bool { return len(d) == 0 })
+
+	// Malformed YAML is reported on its line.
+	h.change(k, 3, "resources:\n  - ok.yaml\n bad: [\n")
+	got = h.waitDiagnostics(k, func(d []protocol.Diagnostic) bool { return len(d) == 1 })
+	if code, _ := got[0].Code.(protocol.String); code != "yaml-syntax" {
+		t.Fatalf("got %v", diagSummary(got))
+	}
+
+	// Opening another buffer that creates the missing file fixes this one.
+	h.change(k, 4, "resources:\n  - new.yaml\n")
+	h.waitDiagnostics(k, func(d []protocol.Diagnostic) bool { return len(d) == 1 })
+	h.open(filepath.Join(dir, "new.yaml"), 1, "")
+	h.waitDiagnostics(k, func(d []protocol.Diagnostic) bool { return len(d) == 0 })
+
+	// Closing clears diagnostics.
+	h.change(k, 5, "resources: [gone.yaml]\n")
+	h.waitDiagnostics(k, func(d []protocol.Diagnostic) bool { return len(d) == 1 })
+	if err := h.server.DidClose(h.ctx, &protocol.DidCloseTextDocumentParams{TextDocument: protocol.TextDocumentIdentifier{URI: fileURI(k)}}); err != nil {
+		t.Fatal(err)
+	}
+	h.waitDiagnostics(k, func(d []protocol.Diagnostic) bool { return len(d) == 0 })
+}
+
+func TestDiagnosticsCycleAndNonKustomization(t *testing.T) {
+	h := newHarness(t)
+	a := fixture(t, "circular/a/kustomization.yaml")
+	b, err := os.ReadFile(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.open(a, 1, string(b))
+	got := h.waitDiagnostics(a, func(d []protocol.Diagnostic) bool { return len(d) == 1 })
+	msg, _ := got[0].Message.(protocol.String)
+	if !strings.Contains(string(msg), "circular reference: . → ../b → .") {
+		t.Errorf("message %q", msg)
+	}
+
+	// Plain YAML files get no diagnostics at all.
+	dep := fixture(t, "basic/base/deployment.yaml")
+	h.open(dep, 1, "this: [is not checked\n")
+	time.Sleep(3 * diagnosticsDelay)
+	h.client.mu.Lock()
+	n := h.client.count[dep]
+	h.client.mu.Unlock()
+	if n != 0 {
+		t.Errorf("published %d times for a non-kustomization file", n)
+	}
+}
+
+func TestDiagnosticsNotRepublishedWhenUnchanged(t *testing.T) {
+	h := newHarness(t)
+	k := fixture(t, "missing/kustomization.yaml")
+	b, _ := os.ReadFile(k)
+	h.open(k, 1, string(b))
+	h.waitDiagnostics(k, func(d []protocol.Diagnostic) bool { return len(d) == 2 }) // missing file + dir without kustomization
+	other := filepath.Join(t.TempDir(), "x.yaml")
+	for i := range 5 {
+		h.change(other, int32(i+1), "a: b\n") // unrelated edits trigger checks
+		time.Sleep(2 * diagnosticsDelay)
+	}
+	h.client.mu.Lock()
+	n := h.client.count[k]
+	h.client.mu.Unlock()
+	if n != 1 {
+		t.Errorf("published %d times, want 1", n)
+	}
+}
+
+func (h *harness) build(arg any) (string, error) {
+	h.t.Helper()
+	raw, err := json.Marshal(arg)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	res, err := h.server.ExecuteCommand(h.ctx, &protocol.ExecuteCommandParams{
+		Command:   CommandBuild,
+		Arguments: []protocol.LSPAny{raw},
+	})
+	if err != nil {
+		return "", err
+	}
+	var out string
+	if err := json.Unmarshal(res, &out); err != nil {
+		h.t.Fatalf("result %s: %v", res, err)
+	}
+	return out, nil
+}
+
+func TestExecuteCommandBuild(t *testing.T) {
+	h := newHarness(t)
+	k := fixture(t, "basic/overlays/dev/kustomization.yaml")
+
+	out, err := h.build(string(fileURI(k)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "name: dev-app") {
+		t.Errorf("output:\n%s", out)
+	}
+
+	// Unsaved buffer content is rendered.
+	h.open(k, 1, "resources: [../../base]\nnamePrefix: edited-\n")
+	if out, err = h.build(string(fileURI(k))); err != nil || !strings.Contains(out, "name: edited-app") {
+		t.Errorf("unsaved: %v\n%s", err, out)
+	}
+
+	// Errors come back as JSON-RPC errors, not crashes.
+	if _, err := h.build(string(fileURI(fixture(t, "missing/kustomization.yaml")))); err == nil || !strings.Contains(err.Error(), "remote references cannot be rendered offline") && !strings.Contains(err.Error(), "not found") {
+		t.Errorf("missing: err = %v", err)
+	}
+	if _, err := h.build(42); err == nil {
+		t.Error("non-string argument accepted")
+	}
+	if _, err := h.server.ExecuteCommand(h.ctx, &protocol.ExecuteCommandParams{Command: "nope"}); err == nil {
+		t.Error("unknown command accepted")
+	}
+}
+
+func TestWatchedFilesRefreshDiagnostics(t *testing.T) {
+	h := newHarness(t)
+
+	// The server registers file watching after initialized.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		h.client.mu.Lock()
+		regs := append([]protocol.Registration(nil), h.client.regs...)
+		h.client.mu.Unlock()
+		if len(regs) == 1 {
+			if regs[0].Method != protocol.MethodWorkspaceDidChangeWatchedFiles || !json.Valid(regs[0].RegisterOptions) {
+				t.Fatalf("registration = %+v", regs[0])
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no registration; got %+v", regs)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	dir := t.TempDir()
+	k := filepath.Join(dir, "kustomization.yaml")
+	h.open(k, 1, "resources: [later.yaml]\n")
+	h.waitDiagnostics(k, func(d []protocol.Diagnostic) bool { return len(d) == 1 })
+
+	// The file appears on disk outside the editor; the client reports it.
+	later := filepath.Join(dir, "later.yaml")
+	if err := os.WriteFile(later, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := h.server.DidChangeWatchedFiles(h.ctx, &protocol.DidChangeWatchedFilesParams{
+		Changes: []protocol.FileEvent{{URI: fileURI(later), Type: protocol.FileChangeTypeCreated}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.waitDiagnostics(k, func(d []protocol.Diagnostic) bool { return len(d) == 0 })
+}
+
+func (h *harness) hover(path string, line, char uint32) string {
+	h.t.Helper()
+	res, err := h.server.Hover(h.ctx, &protocol.HoverParams{TextDocumentPositionParams: protocol.TextDocumentPositionParams{
+		TextDocument: protocol.TextDocumentIdentifier{URI: fileURI(path)},
+		Position:     protocol.Position{Line: line, Character: char},
+	}})
+	if err != nil {
+		h.t.Fatalf("hover: %v", err)
+	}
+	if res == nil {
+		return ""
+	}
+	mc, ok := res.Contents.(*protocol.MarkupContent)
+	if !ok || mc.Kind != protocol.MarkupKindMarkdown {
+		h.t.Fatalf("contents %#v", res.Contents)
+	}
+	return mc.Value
+}
+
+func TestHover(t *testing.T) {
+	h := newHarness(t, fixture(t, ""))
+	cases := []struct {
+		name, file, needle string
+		want               []string // substrings; empty means no hover
+	}{
+		{"dir entry", "basic/overlays/dev/kustomization.yaml", "../../base", []string{"**resources** `../../base`", "→ kustomization `../../base/kustomization.yaml`"}},
+		{"file entry", "basic/overlays/dev/kustomization.yaml", "configmap.yaml", []string{"→ file `configmap.yaml`"}},
+		{"patch path", "patches/kustomization.yaml", "set_memory", []string{"**patches**", "→ file `set_memory.yaml`"}},
+		{"missing", "missing/kustomization.yaml", "does-not-exist", []string{"Not found"}},
+		{"no kustomization", "missing/kustomization.yaml", "no-kustomization", []string{"without a kustomization"}},
+		{"remote", "missing/kustomization.yaml", "https://", []string{"Remote reference"}},
+		{"patch is dir", "patches/kustomization.yaml", "patchdir", []string{"needs a file"}},
+		{"referenced by", "basic/base/kustomization.yaml", "kind", []string{"**Referenced by 2 kustomization entries**", "`../overlays/dev/kustomization.yaml` (resources)", "`../overlays/prod/kustomization.yaml`"}},
+		{"unreferenced", "basic/overlays/dev/kustomization.yaml", "namePrefix", nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			file := fixture(t, c.file)
+			line, col := pos(t, file, c.needle)
+			got := h.hover(file, line, col+1)
+			if len(c.want) == 0 && got != "" {
+				t.Errorf("unexpected hover %q", got)
+			}
+			for _, w := range c.want {
+				if !strings.Contains(got, w) {
+					t.Errorf("hover %q lacks %q", got, w)
+				}
+			}
+		})
+	}
+	// A plain resource file shows which kustomizations include it.
+	if got := h.hover(fixture(t, "basic/base/deployment.yaml"), 0, 0); !strings.Contains(got, "**Referenced by 1 kustomization entry**") || !strings.Contains(got, "`kustomization.yaml` (resources)") {
+		t.Errorf("resource file hover %q", got)
+	}
+	if got := h.hover(fixture(t, "missing/no-kustomization/deployment.yaml"), 0, 0); got != "" {
+		t.Errorf("unreferenced file hover %q", got)
+	}
+}
+
+func TestDocumentLink(t *testing.T) {
+	h := newHarness(t)
+	file := fixture(t, "missing/kustomization.yaml")
+	links, err := h.server.DocumentLink(h.ctx, &protocol.DocumentLinkParams{TextDocument: protocol.TextDocumentIdentifier{URI: fileURI(file)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(links) != 0 {
+		t.Errorf("unresolvable entries got links: %+v", links)
+	}
+
+	file = fixture(t, "basic/overlays/dev/kustomization.yaml")
+	links, err = h.server.DocumentLink(h.ctx, &protocol.DocumentLinkParams{TextDocument: protocol.TextDocumentIdentifier{URI: fileURI(file)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, l := range links {
+		p, _ := uri.ToPath(string(*l.Target))
+		got = append(got, fmt.Sprintf("%d:%d-%d %s", l.Range.Start.Line, l.Range.Start.Character, l.Range.End.Character, filepath.Base(filepath.Dir(p))+"/"+filepath.Base(p)))
+	}
+	want := []string{"4:4-14 base/kustomization.yaml", "5:4-18 dev/configmap.yaml"}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+func TestCompletion(t *testing.T) {
+	h := newHarness(t)
+	dir := t.TempDir()
+	for _, p := range []string{"app/deploy.yaml", "app/data.json", "base/kustomization.yaml"} {
+		full := filepath.Join(dir, p)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	k := filepath.Join(dir, "app", "kustomization.yaml")
+
+	complete := func(text string, line, char uint32) []string {
+		t.Helper()
+		h.open(k, 1, text)
+		res, err := h.server.Completion(h.ctx, &protocol.CompletionParams{TextDocumentPositionParams: protocol.TextDocumentPositionParams{
+			TextDocument: protocol.TextDocumentIdentifier{URI: fileURI(k)},
+			Position:     protocol.Position{Line: line, Character: char},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res == nil {
+			return nil
+		}
+		items, ok := res.(protocol.CompletionItemSlice)
+		if !ok {
+			t.Fatalf("result %T", res)
+		}
+		var out []string
+		for _, it := range items {
+			te := it.TextEdit.(*protocol.TextEdit)
+			out = append(out, fmt.Sprintf("%s@%d-%d", te.NewText, te.Range.Start.Character, te.Range.End.Character))
+		}
+		return out
+	}
+
+	if got, want := complete("resources:\n  - d\n", 1, 5), []string{"data.json@4-5", "deploy.yaml@4-5"}; !slices.Equal(got, want) {
+		t.Errorf("file prefix: got %v, want %v", got, want)
+	}
+	if got, want := complete("resources:\n  - ../\n", 1, 7), []string{"app/@7-7", "base/@7-7"}; !slices.Equal(got, want) {
+		t.Errorf("parent dir: got %v, want %v", got, want)
+	}
+	// UTF-16: a non-ASCII character earlier on the line shifts byte offsets.
+	// UTF-16: "      - é=de" — é is 2 bytes but 1 UTF-16 unit, so the
+	// path starts at character 10 (byte 11) and the cursor is at 12.
+	if got, want := complete("configMapGenerator:\n  - name: c\n    files:\n      - é=de\n", 3, 12), []string{"deploy.yaml@10-12"}; !slices.Equal(got, want) {
+		t.Errorf("key=path with non-ASCII key: got %v, want %v", got, want)
+	}
+	if got, want := complete("patches:\n  - path: de\n", 1, 12), []string{"deploy.yaml@10-12"}; !slices.Equal(got, want) {
+		t.Errorf("patch path: got %v, want %v", got, want)
+	}
+	if got := complete("namePrefix: d\n", 0, 13); got != nil {
+		t.Errorf("non-path field: got %v", got)
 	}
 }

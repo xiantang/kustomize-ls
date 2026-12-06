@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -14,24 +15,51 @@ import (
 // Field names a kustomization field that holds path references.
 type Field string
 
-// Fields that hold path references.
+// Fields that hold path references, with the YAML shape each one uses.
 const (
-	// FieldResources items are files or kustomization directories.
-	FieldResources Field = "resources"
-	// FieldPatches items are mappings; their `path` key names a patch file.
-	FieldPatches Field = "patches"
-	// FieldPatchesJson6902 items are mappings; their `path` key names a patch file.
+	// Lists whose items are files or kustomization directories.
+	FieldResources    Field = "resources"
+	FieldBases        Field = "bases" // deprecated alias of resources
+	FieldComponents   Field = "components"
+	FieldGenerators   Field = "generators"   // items may also be inline config
+	FieldTransformers Field = "transformers" // items may also be inline config
+	FieldValidators   Field = "validators"   // items may also be inline config
+
+	// Lists whose items are files.
+	FieldCrds                  Field = "crds"
+	FieldConfigurations        Field = "configurations"
+	FieldPatchesStrategicMerge Field = "patchesStrategicMerge" // items may also be inline patches
+
+	// Lists of mappings whose `path` key is a file.
+	FieldPatches         Field = "patches"
 	FieldPatchesJson6902 Field = "patchesJson6902"
-	// FieldPatchesStrategicMerge items are patch file paths (or inline patches,
-	// which are not references and are skipped).
-	FieldPatchesStrategicMerge Field = "patchesStrategicMerge"
+	FieldReplacements    Field = "replacements"
+
+	// Generators: `files` ("path" or "key=path"), `envs` and `env` are files.
+	FieldConfigMapGenerator Field = "configMapGenerator"
+	FieldSecretGenerator    Field = "secretGenerator"
+
+	// Helm charts: `valuesFile` and `additionalValuesFiles` are files.
+	FieldHelmCharts Field = "helmCharts"
+
+	// A mapping whose `path` key is an OpenAPI schema file.
+	FieldOpenAPI Field = "openapi"
 )
 
-// IsPatch reports whether references in the field must name a file (a patch),
-// as opposed to a file or a kustomization directory.
-func (f Field) IsPatch() bool {
-	return f == FieldPatches || f == FieldPatchesJson6902 || f == FieldPatchesStrategicMerge
+// MustBeFile reports whether references in the field must name a file. The
+// others (resources, bases, components, generators, transformers,
+// validators) may also name a kustomization directory.
+func (f Field) MustBeFile() bool {
+	switch f {
+	case FieldResources, FieldBases, FieldComponents, FieldGenerators, FieldTransformers, FieldValidators:
+		return false
+	}
+	return true
 }
+
+// IsKustomizationEdge reports whether a reference in the field can include
+// another kustomization, forming an edge in the kustomization graph.
+func (f Field) IsKustomizationEdge() bool { return !f.MustBeFile() }
 
 // Ref is one path reference in a kustomization, e.g. an item of `resources`.
 type Ref struct {
@@ -43,9 +71,18 @@ type Ref struct {
 	Start, End int
 }
 
+// Span is a range of source text with its decoded value.
+type Span struct {
+	Value      string
+	Start, End int
+}
+
 // File is the parsed model of a kustomization file.
 type File struct {
 	Refs []Ref
+	// DuplicateKeys are top-level keys that repeat an earlier key. yaml.v3
+	// accepts them, but Kustomize rejects the file.
+	DuplicateKeys []Span
 }
 
 // RefAt returns the reference whose token contains offset. The end is
@@ -95,35 +132,90 @@ func Parse(content []byte) (f *File, err error) {
 	}
 
 	lines := lineStarts(content)
-	add := func(field Field, n *yaml.Node) {
-		if n == nil || n.Kind != yaml.ScalarNode || n.Value == "" {
+	// add records scalar n as a reference. part, if non-empty, is the
+	// portion of n's value that is the path (for "key=path" entries).
+	add := func(field Field, n *yaml.Node, part string) {
+		if n == nil || n.Kind != yaml.ScalarNode || n.Value == "" || strings.Contains(n.Value, "\n") {
+			// Multi-line values are inline content, not paths.
 			return
 		}
-		if start, end, ok := scalarRange(content, lines, n); ok {
-			f.Refs = append(f.Refs, Ref{Field: field, Value: n.Value, Start: start, End: end})
+		start, end, ok := scalarRange(content, lines, n)
+		if !ok {
+			return
 		}
+		value := n.Value
+		if part != "" && part != value {
+			idx := bytes.LastIndex(content[start:end], []byte(part))
+			if idx < 0 {
+				return // escaped in the source; can't map the range exactly
+			}
+			start, end, value = start+idx, start+idx+len(part), part
+		}
+		f.Refs = append(f.Refs, Ref{Field: field, Value: value, Start: start, End: end})
 	}
-	for i := 0; i+1 < len(root.Content); i += 2 {
-		key, val := root.Content[i], root.Content[i+1]
-		if key.Kind != yaml.ScalarNode || val.Kind != yaml.SequenceNode {
-			continue
+	addList := func(field Field, list *yaml.Node, keyValue bool) {
+		if list == nil || list.Kind != yaml.SequenceNode {
+			return
 		}
-		switch field := Field(key.Value); field {
-		case FieldResources, FieldPatchesStrategicMerge:
-			// Inline strategic-merge patches are block scalars or contain
-			// newlines; scalarRange skips block scalars.
-			for _, item := range val.Content {
-				if !strings.Contains(item.Value, "\n") {
-					add(field, item)
+		for _, item := range list.Content {
+			part := ""
+			if keyValue {
+				if _, after, found := strings.Cut(item.Value, "="); found {
+					part = after
+					if part == "" {
+						continue
+					}
 				}
 			}
-		case FieldPatches, FieldPatchesJson6902:
-			for _, item := range val.Content {
-				add(field, mappingValue(item, "path"))
-			}
+			add(field, item, part)
 		}
 	}
+
+	seenKeys := make(map[string]bool)
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		key, val := root.Content[i], root.Content[i+1]
+		if key.Kind != yaml.ScalarNode {
+			continue
+		}
+		if seenKeys[key.Value] {
+			if start, end, ok := scalarRange(content, lines, key); ok {
+				f.DuplicateKeys = append(f.DuplicateKeys, Span{Value: key.Value, Start: start, End: end})
+			}
+		}
+		seenKeys[key.Value] = true
+		switch field := Field(key.Value); field {
+		case FieldResources, FieldBases, FieldComponents, FieldGenerators, FieldTransformers, FieldValidators,
+			FieldCrds, FieldConfigurations, FieldPatchesStrategicMerge:
+			addList(field, val, false)
+		case FieldPatches, FieldPatchesJson6902, FieldReplacements:
+			for _, item := range items(val) {
+				add(field, mappingValue(item, "path"), "")
+			}
+		case FieldConfigMapGenerator, FieldSecretGenerator:
+			for _, item := range items(val) {
+				addList(field, mappingValue(item, "files"), true)
+				addList(field, mappingValue(item, "envs"), false)
+				add(field, mappingValue(item, "env"), "")
+			}
+		case FieldHelmCharts:
+			for _, item := range items(val) {
+				add(field, mappingValue(item, "valuesFile"), "")
+				addList(field, mappingValue(item, "additionalValuesFiles"), false)
+			}
+		case FieldOpenAPI:
+			add(field, mappingValue(val, "path"), "")
+		}
+	}
+	sort.SliceStable(f.Refs, func(i, j int) bool { return f.Refs[i].Start < f.Refs[j].Start })
 	return f, nil
+}
+
+// items returns the items of a sequence node, or nil.
+func items(n *yaml.Node) []*yaml.Node {
+	if n == nil || n.Kind != yaml.SequenceNode {
+		return nil
+	}
+	return n.Content
 }
 
 // mappingValue returns the value node for key in a mapping node, or nil.

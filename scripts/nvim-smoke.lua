@@ -12,6 +12,21 @@ if not ok then
   fail('kustomize_ls did not attach to ' .. vim.api.nvim_buf_get_name(0))
 end
 
+-- :KustomizeBuild opens the rendered overlay in a new window.
+local wins = #vim.api.nvim_list_wins()
+vim.cmd('KustomizeBuild')
+ok = vim.wait(10000, function()
+  if #vim.api.nvim_list_wins() <= wins then
+    return false
+  end
+  local text = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\n')
+  return text:find('name: dev-app', 1, true) ~= nil
+end, 50)
+if not ok then
+  fail(':KustomizeBuild did not show the rendered overlay')
+end
+vim.cmd('close')
+
 -- Put the cursor in the middle of the `../../base` entry.
 local lnum
 for i, line in ipairs(vim.api.nvim_buf_get_lines(0, 0, -1, false)) do
@@ -38,5 +53,5 @@ if not ok then
   fail(('definition did not open %s; current buffer: %s'):format(want, vim.api.nvim_buf_get_name(0)))
 end
 
-io.stdout:write('PASS: ' .. vim.fn.fnamemodify(start, ':.') .. ' -> ' .. vim.fn.fnamemodify(vim.api.nvim_buf_get_name(0), ':.') .. '\n')
+io.stdout:write('PASS: :KustomizeBuild rendered; ' .. vim.fn.fnamemodify(start, ':.') .. ' -> ' .. vim.fn.fnamemodify(vim.api.nvim_buf_get_name(0), ':.') .. '\n')
 vim.cmd('qall!')

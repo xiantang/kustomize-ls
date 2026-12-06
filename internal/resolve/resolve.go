@@ -63,6 +63,18 @@ func Resource(kustomizationDir, value string, fs FS) (string, error) {
 	return "", notFound(value)
 }
 
+// KustomizationFilesIn returns every recognized kustomization file in dir, in
+// Kustomize's precedence order. More than one is an error for Kustomize.
+func KustomizationFilesIn(dir string, fs FS) []string {
+	var out []string
+	for _, name := range kustomize.FileNames() {
+		if p := filepath.Join(dir, name); fs.Kind(p) == document.KindFile {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 // File resolves a reference that must name a local file, such as a patch
 // path (`patches[].path`, `patchesJson6902[].path`, `patchesStrategicMerge`).
 // Kustomize loads these relative to the kustomization directory and never

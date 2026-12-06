@@ -15,11 +15,12 @@ import (
 // the change is applied. Here lifecycle and text synchronization messages run
 // inline on the read loop, in wire order, and only other requests are released
 // to run concurrently. Every request therefore sees all earlier buffer updates.
-func newConn(ctx context.Context, s protocol.Server, stream jsonrpc2.Stream) (context.Context, jsonrpc2.Conn) {
+func newConn(ctx context.Context, s protocol.Server, stream jsonrpc2.Stream) (context.Context, jsonrpc2.Conn, protocol.Client) {
 	conn := jsonrpc2.NewConn(stream, jsonrpc2.WithCodec(codec{}))
-	ctx = protocol.WithClient(ctx, protocol.ClientDispatcher(conn))
+	client := protocol.ClientDispatcher(conn)
+	ctx = protocol.WithClient(ctx, client)
 	conn.Go(ctx, ordered(protocol.ServerHandler(s, jsonrpc2.MethodNotFoundHandler)))
-	return ctx, conn
+	return ctx, conn, client
 }
 
 // ordered dispatches inline methods on the read loop and everything else
@@ -63,6 +64,7 @@ var inline = map[string]bool{
 	protocol.MethodTextDocumentDidClose:            true,
 	protocol.MethodTextDocumentDidSave:             true,
 	protocol.MethodWorkspaceDidChangeConfiguration: true,
+	protocol.MethodWorkspaceDidChangeWatchedFiles:  true,
 }
 
 // codec mirrors the protocol package's unexported LSP codec: payloads go

@@ -6,21 +6,35 @@ A Language Server for [Kustomize](https://kustomize.io), written in Go. It gives
 - Offline: no cluster, no network, never runs plugins or external programs
 - Understands unsaved editor buffers
 
-> **Status: early.** Go to definition and find references work for local `resources` entries and patch file references. See [ROADMAP.md](ROADMAP.md) for what's next and [docs/architecture.md](docs/architecture.md) for the design.
+> **Status:** all roadmap milestones (M1–M6) are implemented. See [ROADMAP.md](ROADMAP.md) for what's next and [docs/architecture.md](docs/architecture.md) for the design.
 
 ## Features
 
-| Feature | Status |
+| Feature | Notes |
 |---|---|
-| Detect `kustomization.yaml`, `kustomization.yml`, `Kustomization` | ✅ |
-| Go to definition: `resources` entry → file, or the directory's kustomization file | ✅ |
-| Unsaved buffers take priority over disk | ✅ |
-| Go to definition: patch files (`patches[].path`, `patchesJson6902[].path`, `patchesStrategicMerge`) | ✅ |
-| `components`, `bases`, generators … definition | planned (M2) |
-| Find references: entry under cursor → every entry pointing at the same file; elsewhere → every entry pointing at this kustomization ("which overlays use this base?") | ✅ |
-| Diagnostics for missing references and cycles | planned (M5) |
+| **Go to definition** | On any local path entry: `resources`, `bases`, `components`, `crds`, `configurations`, `generators`, `transformers`, `validators`, `patches[].path`, `patchesJson6902[].path`, `patchesStrategicMerge`, `replacements[].path`, `configMapGenerator`/`secretGenerator` `files` (incl. `key=path`) / `envs` / `env`, `helmCharts` `valuesFile` / `additionalValuesFiles`, `openapi.path`. A directory opens its kustomization file. |
+| **Find references** | On an entry: every entry in the workspace pointing at the same file. Elsewhere in a kustomization: every entry pointing at it ("which overlays use this base?"). In any other YAML file (e.g. `deployment.yaml`): the kustomizations that include it. |
+| **Diagnostics** | Invalid YAML, duplicate keys, missing files, directories without (or with several) kustomization files, patches naming a directory, circular includes. Updated as you type and when files change on disk. |
+| **Hover** | What an entry resolves to (or why not). Elsewhere, and in plain resource files: which kustomizations reference this file. |
+| **Path completion** | Files and directories while typing a path field. |
+| **Document links** | Clickable entries, for clients that use them. |
+| **Render** | `kustomize-ls.build` command (`:KustomizeBuild` in Neovim): runs the official Kustomize build engine offline. Unsaved buffers are included. |
 
-Remote resources (`https://…`, `git@…`, `github.com/…?ref=…`) are recognized and skipped.
+Common to all features:
+
+- Editing features apply to files named `kustomization.yaml`, `kustomization.yml` or `Kustomization`. Other files only get references and hover.
+- Unsaved buffers take priority over disk.
+- Positions are UTF-16 correct.
+- Remote resources (`https://…`, `git@…`, `github.com/…?ref=…`) are recognized and never fetched.
+
+### Rendering safety
+
+`kustomize-ls.build` uses `sigs.k8s.io/kustomize/api/krusty` with:
+
+- only built-in plugins: no exec plugins, KRM functions or Helm;
+- loading restricted to the kustomization root.
+
+Before building, it walks the kustomization graph offline. If any reference is remote or missing, it refuses to build, because Kustomize would otherwise try to fetch it with git or HTTP.
 
 ## Install
 
@@ -38,7 +52,14 @@ Try it with the bundled minimal config:
 nvim -u editors/nvim/kustomize-ls.lua testdata/fixtures/basic/overlays/dev/kustomization.yaml
 ```
 
-Then put the cursor on `../../base` and press `gd` for go to definition, or `grr` (Neovim's default mapping) for references. To use it in your own config, copy the `vim.lsp.config('kustomize_ls', …)` and `vim.lsp.enable('kustomize_ls')` block from [editors/nvim/kustomize-ls.lua](editors/nvim/kustomize-ls.lua).
+Then put the cursor on `../../base` and try:
+
+- `gd` for go to definition;
+- `grr` (Neovim's default mapping) for references;
+- `K` for hover;
+- `:KustomizeBuild` to render the overlay.
+
+Diagnostics show up automatically. To use it in your own config, copy the `vim.lsp.config('kustomize_ls', …)`/`vim.lsp.enable('kustomize_ls')` block and the `KustomizeBuild` command from [editors/nvim/kustomize-ls.lua](editors/nvim/kustomize-ls.lua).
 
 ## Other editors
 

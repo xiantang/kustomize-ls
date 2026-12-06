@@ -1,0 +1,123 @@
+package complete
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/xiantang/kustomize-ls/internal/kustomize"
+)
+
+// at runs At with the cursor at the "|" marker in src.
+func at(t *testing.T, src string) (Context, bool, string) {
+	t.Helper()
+	i := strings.Index(src, "|")
+	if i < 0 {
+		t.Fatal("no cursor marker")
+	}
+	content := src[:i] + src[i+1:]
+	return func() (Context, bool, string) { c, ok := At([]byte(content), i); return c, ok, content }()
+}
+
+func TestAt(t *testing.T) {
+	cases := []struct {
+		name, src string
+		field     kustomize.Field
+		prefix    string
+		segment   string // text from Start to cursor
+	}{
+		{"empty resources item", "resources:\n  - |", kustomize.FieldResources, "", ""},
+		{"partial resources item", "resources:\n  - ../ba|", kustomize.FieldResources, "../ba", "ba"},
+		{"quoted", "resources:\n  - '../ba|", kustomize.FieldResources, "../ba", "ba"},
+		{"after other items", "kind: Kustomization\nresources:\n  - a.yaml\n  # comment\n\n  - sub/|", kustomize.FieldResources, "sub/", ""},
+		{"components", "components:\n- ../c|", kustomize.FieldComponents, "../c", "c"},
+		{"patches path", "patches:\n  - path: pa|", kustomize.FieldPatches, "pa", "pa"},
+		{"patches path after target", "patches:\n  - target:\n      kind: X\n    path: dir/p|", kustomize.FieldPatches, "dir/p", "p"},
+		{"configMapGenerator files", "configMapGenerator:\n  - name: c\n    files:\n      - conf|", kustomize.FieldConfigMapGenerator, "conf", "conf"},
+		{"files key=path", "configMapGenerator:\n  - name: c\n    files:\n      - k=dir/v|", kustomize.FieldConfigMapGenerator, "dir/v", "v"},
+		{"secretGenerator env", "secretGenerator:\n  - name: s\n    env: .e|", kustomize.FieldSecretGenerator, ".e", ".e"},
+		{"helm valuesFile", "helmCharts:\n  - name: c\n    valuesFile: va|", kustomize.FieldHelmCharts, "va", "va"},
+		{"openapi path", "openapi:\n  path: sch|", kustomize.FieldOpenAPI, "sch", "sch"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			ctx, ok, content := at(t, c.src)
+			if !ok {
+				t.Fatal("no completion context")
+			}
+			cursor := strings.Index(c.src, "|")
+			if ctx.Field != c.field || ctx.Prefix != c.prefix || content[ctx.Start:cursor] != c.segment {
+				t.Errorf("got %+v segment %q; want %s %q %q", ctx, content[ctx.Start:cursor], c.field, c.prefix, c.segment)
+			}
+		})
+	}
+}
+
+func TestAtNoContext(t *testing.T) {
+	for name, src := range map[string]string{
+		"top-level key":          "resour|",
+		"top-level value":        "namePrefix: de|",
+		"literals are not paths": "configMapGenerator:\n  - name: c\n    literals:\n      - K=v|",
+		"name key":               "configMapGenerator:\n  - name: c|",
+		"patch target kind":      "patches:\n  - target:\n      kind: De|",
+		"unknown list":           "images:\n  - na|",
+		"inline patch body":      "patches:\n  - patch: |-\n      - op: replace\n        path: /spec|",
+		"after a space":          "resources:\n  - a b|",
+		"comment":                "resources:\n  - a # x|",
+		"labels pairs":           "labels:\n  - pairs:\n      app: x|",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if ctx, ok, _ := at(t, src); ok {
+				t.Errorf("unexpected context %+v", ctx)
+			}
+		})
+	}
+}
+
+func TestCandidates(t *testing.T) {
+	root := t.TempDir()
+	k := filepath.Join(root, "app", "kustomization.yaml")
+	for _, p := range []string{"app/kustomization.yaml", "app/deploy.yaml", "app/data.json", "app/.hidden.env", "base/kustomization.yaml", "bar.txt"} {
+		full := filepath.Join(root, p)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(root, "app", "patches"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "base"), filepath.Join(root, "app", "linked")); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(k)
+
+	names := func(cs []Candidate) string {
+		var b []string
+		for _, c := range cs {
+			n := c.Name
+			if c.IsDir {
+				n += "/"
+			}
+			b = append(b, n)
+		}
+		return strings.Join(b, " ")
+	}
+	cases := map[string]string{
+		"":         "linked/ patches/ data.json deploy.yaml", // dirs first; self and hidden excluded
+		"d":        "data.json deploy.yaml",
+		".":        ".hidden.env",
+		"../":      "app/ base/ bar.txt",
+		"../ba":    "base/ bar.txt",
+		"../base/": "kustomization.yaml",
+		"nope/":    "",
+	}
+	for prefix, want := range cases {
+		if got := names(Candidates(dir, k, prefix)); got != want {
+			t.Errorf("Candidates(%q) = %q, want %q", prefix, got, want)
+		}
+	}
+}

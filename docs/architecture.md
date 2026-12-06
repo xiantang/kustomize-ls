@@ -49,14 +49,18 @@ All `go.lsp.dev` types stay inside `internal/lsp`, so replacing the library late
 ```
 cmd/kustomize-ls          main: stdio transport, flags, logging to stderr
    │
-internal/lsp              protocol adapter: lifecycle, text sync, definition.
-   │                      Converts LSP UTF-16 positions <-> byte offsets.
+internal/lsp              protocol adapter: lifecycle, ordered text sync, definition, references,
+   │                      hover, completion, links, diagnostics worker, build command.
+   │                      The only package importing go.lsp.dev/protocol; converts UTF-16 <-> byte offsets.
    ├── internal/document  thread-safe store of open buffers (versioned) + UTF-16/byte position mapping
    ├── internal/kustomize kustomization detection + parse into a model of Refs with byte ranges
    ├── internal/resolve   Ref value -> local target (file, or directory's kustomization file)
-   └── internal/uri       file:// URI <-> filesystem path
-internal/workspace        finds kustomization files under workspace roots; "who references X"
-                          (on-demand scan today; persistent index planned)
+   ├── internal/uri       file:// URI <-> filesystem path
+   ├── internal/workspace finds kustomization files under workspace roots; "who references X";
+   │                      graph edges and cycle search; Index caches scans and parses
+   ├── internal/check     diagnostics (syntax, duplicate keys, missing/ambiguous targets, cycles)
+   ├── internal/complete  path completion from raw line text (works on incomplete YAML)
+   └── internal/render    offline krusty build with preflight; plugins disabled
 ```
 
 Rules:
@@ -69,5 +73,5 @@ Rules:
 
 - Read-only file system access, only to paths named in kustomizations being edited.
 - No network access. Remote resources (`https://`, `git@…`, `github.com/…?ref=`) are recognized and skipped.
-- No exec plugins, KRM functions or Helm inflation, ever run automatically.
+- No exec plugins, KRM functions or Helm inflation ever run. Rendering uses krusty with built-in plugins only and the root-only load restrictor. An offline preflight rejects remote or unresolvable references before krusty runs, because Kustomize would otherwise fetch them with git or HTTP.
 - `../` references are allowed (monorepos rely on them) because navigation only *opens* files. Symlinks are followed by `stat`. The path returned to the editor is the one the user wrote, cleaned lexically.

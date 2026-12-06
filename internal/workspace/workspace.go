@@ -1,8 +1,9 @@
 // Package workspace finds kustomization files under workspace roots and
 // answers "who references this file?" questions across them.
 //
-// There is no persistent index yet: each query scans the roots. Directory
-// symlinks are not followed while scanning, so symlink loops cannot hang it.
+// Queries go through an Index, which caches scans and parses (see index.go);
+// the package-level functions use no cache. Directory symlinks are not
+// followed while scanning, so symlink loops cannot hang it.
 package workspace
 
 import (
@@ -39,8 +40,13 @@ var skipDirs = map[string]bool{
 // KustomizationFiles returns every kustomization file under roots plus every
 // open buffer that is a kustomization file (which may not exist on disk yet),
 // sorted and deduplicated. Hidden directories (".git", ".cache", ...) and
-// skipDirs are not scanned.
+// skipDirs are not scanned. It uses no cache.
 func KustomizationFiles(roots []string, fsys FS) []string {
+	return (*Index)(nil).KustomizationFiles(roots, fsys)
+}
+
+// KustomizationFiles is the cached form of the package-level function.
+func (ix *Index) KustomizationFiles(roots []string, fsys FS) []string {
 	seen := make(map[string]bool)
 	var out []string
 	add := func(p string) {
@@ -50,32 +56,10 @@ func KustomizationFiles(roots []string, fsys FS) []string {
 			out = append(out, p)
 		}
 	}
-
-	entries := 0
 	for _, root := range roots {
-		_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-			if err != nil {
-				if d != nil && d.IsDir() {
-					return fs.SkipDir
-				}
-				return nil
-			}
-			entries++
-			if entries > maxEntries {
-				return fs.SkipAll
-			}
-			if d.IsDir() {
-				name := d.Name()
-				if p != root && (skipDirs[name] || strings.HasPrefix(name, ".")) {
-					return fs.SkipDir
-				}
-				return nil
-			}
-			if kustomize.IsKustomizationFile(p) {
-				add(p)
-			}
-			return nil
-		})
+		for _, p := range ix.scan(root) {
+			add(p)
+		}
 	}
 	for _, p := range fsys.Paths() {
 		if kustomize.IsKustomizationFile(p) {
@@ -83,6 +67,36 @@ func KustomizationFiles(roots []string, fsys FS) []string {
 		}
 	}
 	sort.Strings(out)
+	return out
+}
+
+// walk lists the kustomization files under root, bounded by maxEntries.
+func walk(root string) []string {
+	var out []string
+	entries := 0
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if d != nil && d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		entries++
+		if entries > maxEntries {
+			return fs.SkipAll
+		}
+		if d.IsDir() {
+			name := d.Name()
+			if p != root && (skipDirs[name] || strings.HasPrefix(name, ".")) {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if kustomize.IsKustomizationFile(p) {
+			out = append(out, filepath.Clean(p))
+		}
+		return nil
+	})
 	return out
 }
 
@@ -100,7 +114,7 @@ type Reference struct {
 // kustomization directories.
 func Resolve(kustomization string, ref kustomize.Ref, fsys resolve.FS) (string, error) {
 	dir := filepath.Dir(kustomization)
-	if ref.Field.IsPatch() {
+	if ref.Field.MustBeFile() {
 		return resolve.File(dir, ref.Value, fsys)
 	}
 	return resolve.Resource(dir, ref.Value, fsys)
@@ -111,14 +125,15 @@ func Resolve(kustomization string, ref kustomize.Ref, fsys resolve.FS) (string, 
 // reference through a symlinked directory still matches. Files that do not
 // parse are skipped. Results are ordered by file, then position.
 func References(roots []string, target string, fsys FS) []Reference {
+	return (*Index)(nil).References(roots, target, fsys)
+}
+
+// References is the cached form of the package-level function.
+func (ix *Index) References(roots []string, target string, fsys FS) []Reference {
 	want := canonical(target)
 	var out []Reference
-	for _, k := range KustomizationFiles(roots, fsys) {
-		content, err := fsys.ReadFile(k)
-		if err != nil {
-			continue
-		}
-		f, err := kustomize.Parse(content)
+	for _, k := range ix.KustomizationFiles(roots, fsys) {
+		content, f, err := ix.load(k, fsys)
 		if err != nil {
 			continue
 		}
@@ -177,3 +192,77 @@ func canonical(p string) string {
 }
 
 var _ FS = (*document.Store)(nil)
+
+// Edge is a reference from one kustomization that includes another
+// kustomization (through resources, bases, components, ...).
+type Edge struct {
+	Ref    kustomize.Ref
+	Target string // the included kustomization file
+}
+
+// Edges returns the kustomizations that the kustomization at path includes
+// directly. Unparseable or unreadable files have no edges.
+func Edges(path string, fsys FS) []Edge { return (*Index)(nil).Edges(path, fsys) }
+
+// Edges is the cached form of the package-level function.
+func (ix *Index) Edges(path string, fsys FS) []Edge {
+	_, f, err := ix.load(path, fsys)
+	if err != nil {
+		return nil
+	}
+	return edgesOf(path, f, fsys)
+}
+
+func edgesOf(path string, f *kustomize.File, fsys resolve.FS) []Edge {
+	var out []Edge
+	for _, r := range f.Refs {
+		if !r.Field.IsKustomizationEdge() {
+			continue
+		}
+		t, err := Resolve(path, r, fsys)
+		if err == nil && kustomize.IsKustomizationFile(t) {
+			out = append(out, Edge{Ref: r, Target: t})
+		}
+	}
+	return out
+}
+
+// maxCycleNodes bounds one cycle search.
+const maxCycleNodes = 10_000
+
+// CycleThrough reports whether including next from start leads back to
+// start. If so it returns the chain [start, next, ..., start]; otherwise
+// nil. Kustomizations are identified by their symlink-resolved paths, and
+// each is visited at most once, so the search always terminates.
+func CycleThrough(start, next string, fsys FS) []string {
+	return (*Index)(nil).CycleThrough(start, next, fsys)
+}
+
+// CycleThrough is the cached form of the package-level function.
+func (ix *Index) CycleThrough(start, next string, fsys FS) []string {
+	want := canonical(start)
+	type node struct {
+		path   string
+		parent int
+	}
+	nodes := []node{{path: next, parent: -1}}
+	visited := map[string]bool{canonical(next): true}
+	for i := 0; i < len(nodes) && i < maxCycleNodes; i++ {
+		if canonical(nodes[i].path) == want {
+			var chain []string
+			for j := i; j >= 0; j = nodes[j].parent {
+				chain = append(chain, nodes[j].path)
+			}
+			slices.Reverse(chain)
+			return append([]string{start}, chain...)
+		}
+		for _, e := range ix.Edges(nodes[i].path, fsys) {
+			c := canonical(e.Target)
+			if c == want || !visited[c] {
+				visited[c] = true
+				nodes = append(nodes, node{path: e.Target, parent: i})
+			}
+		}
+	}
+	return nil
+}

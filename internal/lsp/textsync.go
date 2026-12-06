@@ -16,6 +16,10 @@ func (s *Server) DidOpen(_ context.Context, params *protocol.DidOpenTextDocument
 		return nil
 	}
 	s.store.Open(path, params.TextDocument.Version, []byte(params.TextDocument.Text))
+	s.mu.Lock()
+	s.uris[path] = params.TextDocument.URI
+	s.mu.Unlock()
+	s.scheduleDiagnostics()
 	return nil
 }
 
@@ -44,7 +48,9 @@ func (s *Server) DidChange(_ context.Context, params *protocol.DidChangeTextDocu
 	}
 	if !s.store.Update(path, params.TextDocument.Version, []byte(*text)) {
 		s.logger.Printf("didChange: ignoring stale version %d for %s", params.TextDocument.Version, path)
+		return nil
 	}
+	s.scheduleDiagnostics()
 	return nil
 }
 
@@ -58,8 +64,14 @@ func (s *Server) DidClose(_ context.Context, params *protocol.DidCloseTextDocume
 	s.mu.Lock()
 	delete(s.lastGood, path)
 	s.mu.Unlock()
+	s.scheduleDiagnostics()
 	return nil
 }
 
-// DidSave is accepted; contents arrive through didChange.
-func (s *Server) DidSave(context.Context, *protocol.DidSaveTextDocumentParams) error { return nil }
+// DidSave re-checks diagnostics: contents arrive through didChange, but a
+// save can change what exists on disk for other buffers.
+func (s *Server) DidSave(context.Context, *protocol.DidSaveTextDocumentParams) error {
+	s.workspaceIndex().InvalidateFiles() // the save may have created a file
+	s.scheduleDiagnostics()
+	return nil
+}

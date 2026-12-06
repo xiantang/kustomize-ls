@@ -7,12 +7,17 @@ See [docs/architecture.md](docs/architecture.md) for the research, library choic
 | # | Milestone | Scope | Status |
 |---|---|---|---|
 | M1 | **Vertical slice: resources → definition** | Detect kustomization files. Parse `resources` with source ranges. Resolve local files and directories. `textDocument/definition`. Unsaved buffers. Neovim config + headless smoke test. | **Done** |
-| M2 | Definition for all local path fields | `components`, `bases`, `patches[].path`, `patchesStrategicMerge`, `patchesJson6902[].path`, `configurations`, `crds`, `generators`, `transformers` (file references only), `configMapGenerator`/`secretGenerator` `files`/`envs` | **Partial**: `patches[].path`, `patchesJson6902[].path` and `patchesStrategicMerge` are done |
-| M3 | Workspace index + dependency graph | Scan workspace folders for kustomization files. Forward and reverse edges. Identity via `EvalSymlinks`. Cycle detection. Incremental updates on didChange/didSave/`workspace/didChangeWatchedFiles`. Bounded scan (skip `.git`, `node_modules`, vendor). | **Partial**: on-demand bounded scan per query (`internal/workspace`), symlink-aware matching. Still to do: persistent incremental index, file watching, cycle reporting. |
-| M4 | `textDocument/references` | From a kustomization (or any resource file), list every kustomization that references it ("referenced by"). | **Done** for kustomization files. Invoking it from plain resource files needs the server attached to all YAML (later). |
-| M5 | Diagnostics | Missing local targets, directory without kustomization, ambiguous directory (more than one kustomization file), cycles, malformed YAML. | Planned |
-| M6 | Rendering (read-only) | `krusty` build of the current kustomization with plugins disabled. Shown as a virtual document / command. | Planned |
-| Later | | Hover (back references, resolved path), completion of local paths, `documentLink`, Flux `Kustomization.spec.path`, remote resource display. | Ideas |
+| M2 | Definition for all local path fields | `components`, `bases`, `patches[].path`, `patchesStrategicMerge`, `patchesJson6902[].path`, `configurations`, `crds`, `generators`, `transformers`, `validators`, `replacements[].path`, `configMapGenerator`/`secretGenerator` `files`/`envs`/`env`, `helmCharts` values files, `openapi.path` | **Done** |
+| M3 | Workspace scan + dependency graph | Scan workspace folders for kustomization files. Forward and reverse edges. Identity via `EvalSymlinks`. Cycle detection. Updates on didChange/didSave/`workspace/didChangeWatchedFiles`. Bounded scan (skip hidden dirs, `node_modules`, `vendor`). | **Done**. `workspace.Index` caches directory scans (invalidated by watched-file events and saves; disabled for clients without file watching) and parses (revalidated by file size and mtime; open buffers always live). |
+| M4 | `textDocument/references` | From a kustomization, list every entry that references it, or that references the entry under the cursor. | **Done**, including from plain resource files ("which kustomizations include this file?"). |
+| M5 | Diagnostics | Missing local targets, directory without kustomization, ambiguous directory (more than one kustomization file), patches naming a directory, cycles, duplicate keys, malformed YAML. | **Done** |
+| M6 | Rendering (read-only) | `krusty` build with plugins disabled, offline preflight, unsaved buffers. Exposed as the `kustomize-ls.build` command (`:KustomizeBuild` in Neovim). | **Done** |
+| Later | | Hover, path completion and `documentLink` are **done**. | **Done** |
+
+**Out of scope (by decision):**
+
+- Flux `kustomize.toolkit.fluxcd.io` Kustomization objects. That is a different file format, resolved relative to a Git source root, so it belongs in a Flux-aware server.
+- Fetching or displaying remote resources. Offline-first is a core principle.
 
 Each milestone ships only when its acceptance tests pass. Nothing from a later milestone is built early.
 
@@ -50,6 +55,7 @@ Each milestone ships only when its acceptance tests pass. Nothing from a later m
 | yaml.v3 `Column` unit for non-ASCII text | Off-by-N ranges | Ranges are computed from the raw line bytes, using Column only to find the token start. Unit tests pin the behavior with CJK and emoji. |
 | UTF-16 vs byte offsets | Wrong cursor hit-testing | One conversion module (`document/position.go`) with exhaustive tests, used only at the LSP boundary |
 | `go.lsp.dev` v1 is new (2026) and may change API | Upgrade churn | All protocol types are confined to `internal/lsp` |
+| Rendering could reach the network (git/HTTP for remote resources) | Breaks offline-first, runs `git` | Offline preflight refuses remote or unresolvable references before calling krusty. Plugins, KRM functions and Helm are disabled. Covered by tests. |
 | Async handler dispatch reorders notifications | Older content overwrites newer, or a request misses the preceding change | `internal/lsp/transport.go` runs text sync inline, in wire order. Only requests run concurrently. The versioned store also ignores stale versions. |
 | jsonrpc2 v1.0.1 data race: CancelHandler + synchronous dispatch + request pooling | Race (found by `-race`) | Inline methods bypass CancelHandler, and requests call `Async` before it (see transport.go). Worth reporting upstream. |
 | Remote resources (git, https, oci) | Can't navigate offline | Recognized and skipped. A later version may show them as document links. |

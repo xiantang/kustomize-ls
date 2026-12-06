@@ -17,19 +17,23 @@ import (
 // With the cursor on an entry (a resource or patch path), the target is what
 // that entry resolves to: "who else uses deployment.yaml?". Anywhere else in
 // a kustomization file, the target is the kustomization itself: "which
-// overlays use this base?". Entries are found by scanning the workspace
-// roots. An empty result is returned as an empty list, never an error.
+// overlays use this base?". In any other file (e.g. deployment.yaml), the
+// target is that file: "which kustomizations include it?". An empty result
+// is returned as an empty list, never an error.
 func (s *Server) References(_ context.Context, params *protocol.ReferenceParams) ([]protocol.Location, error) {
 	path, err := uri.ToPath(string(params.TextDocument.URI))
-	if err != nil || !kustomize.IsKustomizationFile(path) {
+	if err != nil {
 		return nil, nil
+	}
+	target := path
+	if !kustomize.IsKustomizationFile(path) {
+		return s.locations(s.workspaceIndex().References(s.rootsFor(path), target, s.store)), nil
 	}
 	content, version, err := s.read(path)
 	if err != nil {
 		return nil, nil
 	}
 
-	target := path
 	if offset, ok := document.NewMapper(content).Offset(params.Position.Line, params.Position.Character); ok {
 		if ref, ok := s.refAt(path, version, content, offset); ok {
 			t, err := workspace.Resolve(path, ref, s.store)
@@ -40,11 +44,10 @@ func (s *Server) References(_ context.Context, params *protocol.ReferenceParams)
 		}
 	}
 
-	s.mu.Lock()
-	roots := workspace.Roots(s.roots, path)
-	s.mu.Unlock()
+	return s.locations(s.workspaceIndex().References(s.rootsFor(path), target, s.store)), nil
+}
 
-	refs := workspace.References(roots, target, s.store)
+func (s *Server) locations(refs []workspace.Reference) []protocol.Location {
 	locs := make([]protocol.Location, 0, len(refs))
 	for _, r := range refs {
 		m := document.NewMapper(r.Content)
@@ -58,5 +61,5 @@ func (s *Server) References(_ context.Context, params *protocol.ReferenceParams)
 			},
 		})
 	}
-	return locs, nil
+	return locs
 }

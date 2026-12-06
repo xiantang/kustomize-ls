@@ -76,6 +76,13 @@ func TestParseCRLF(t *testing.T) {
 	}
 }
 
+func TestParseRefsSortedBySource(t *testing.T) {
+	f := mustParse(t, "patches:\n  - path: b.yaml\nresources:\n  - a.yaml\n")
+	if len(f.Refs) != 2 || f.Refs[0].Value != "b.yaml" || f.Refs[1].Value != "a.yaml" {
+		t.Fatalf("got %+v", f.Refs)
+	}
+}
+
 func TestParsePatchPaths(t *testing.T) {
 	src := "patches:\n" +
 		"  - path: a.yaml\n" +
@@ -117,15 +124,111 @@ func TestParsePatchPaths(t *testing.T) {
 	}
 }
 
-func TestFieldIsPatch(t *testing.T) {
+func TestFieldMustBeFile(t *testing.T) {
 	for f, want := range map[Field]bool{
 		FieldResources:             false,
+		FieldBases:                 false,
+		FieldComponents:            false,
+		FieldGenerators:            false,
+		FieldTransformers:          false,
+		FieldValidators:            false,
+		FieldCrds:                  true,
+		FieldConfigurations:        true,
 		FieldPatches:               true,
 		FieldPatchesJson6902:       true,
 		FieldPatchesStrategicMerge: true,
+		FieldReplacements:          true,
+		FieldConfigMapGenerator:    true,
+		FieldSecretGenerator:       true,
+		FieldHelmCharts:            true,
+		FieldOpenAPI:               true,
 	} {
-		if f.IsPatch() != want {
-			t.Errorf("%s.IsPatch() = %v", f, !want)
+		if f.MustBeFile() != want {
+			t.Errorf("%s.MustBeFile() = %v", f, !want)
+		}
+		if f.IsKustomizationEdge() == want {
+			t.Errorf("%s.IsKustomizationEdge() = %v", f, want)
+		}
+	}
+}
+
+func TestParseAllPathFields(t *testing.T) {
+	src := `bases:
+  - ../legacy
+components:
+  - ../components/monitoring
+crds:
+  - crds/thing.yaml
+configurations:
+  - kustomizeconfig.yaml
+generators:
+  - gen.yaml
+  - |-
+    apiVersion: builtin
+    kind: ConfigMapGenerator
+transformers: [labels.yaml]
+validators:
+  - validator.yaml
+replacements:
+  - path: replacement.yaml
+  - source: {kind: X}
+    targets: []
+configMapGenerator:
+  - name: cfg
+    files:
+      - app.properties
+      - config.json=configs/prod.json
+      - "quoted=q.txt"
+      - empty=
+    envs:
+      - app.env
+    literals:
+      - KEY=value
+secretGenerator:
+  - name: sec
+    env: secret.env
+    files: [tls.crt]
+helmCharts:
+  - name: chart
+    valuesFile: values.yaml
+    additionalValuesFiles:
+      - values-prod.yaml
+openapi:
+  path: schema.json
+`
+	f := mustParse(t, src)
+	want := []struct {
+		field      Field
+		value, raw string
+	}{
+		{FieldBases, "../legacy", "../legacy"},
+		{FieldComponents, "../components/monitoring", "../components/monitoring"},
+		{FieldCrds, "crds/thing.yaml", "crds/thing.yaml"},
+		{FieldConfigurations, "kustomizeconfig.yaml", "kustomizeconfig.yaml"},
+		{FieldGenerators, "gen.yaml", "gen.yaml"},
+		{FieldTransformers, "labels.yaml", "labels.yaml"},
+		{FieldValidators, "validator.yaml", "validator.yaml"},
+		{FieldReplacements, "replacement.yaml", "replacement.yaml"},
+		{FieldConfigMapGenerator, "app.properties", "app.properties"},
+		{FieldConfigMapGenerator, "configs/prod.json", "configs/prod.json"}, // only the path part of key=path
+		{FieldConfigMapGenerator, "q.txt", "q.txt"},
+		{FieldConfigMapGenerator, "app.env", "app.env"},
+		{FieldSecretGenerator, "secret.env", "secret.env"},
+		{FieldSecretGenerator, "tls.crt", "tls.crt"},
+		{FieldHelmCharts, "values.yaml", "values.yaml"},
+		{FieldHelmCharts, "values-prod.yaml", "values-prod.yaml"},
+		{FieldOpenAPI, "schema.json", "schema.json"},
+	}
+	if len(f.Refs) != len(want) {
+		for _, r := range f.Refs {
+			t.Logf("%s %q", r.Field, r.Value)
+		}
+		t.Fatalf("got %d refs, want %d", len(f.Refs), len(want))
+	}
+	for i, w := range want {
+		r := f.Refs[i]
+		if r.Field != w.field || r.Value != w.value || tok(src, r) != w.raw {
+			t.Errorf("ref %d = %s %q raw %q; want %s %q raw %q", i, r.Field, r.Value, tok(src, r), w.field, w.value, w.raw)
 		}
 	}
 }
@@ -181,6 +284,9 @@ func TestParseDuplicateKeyCollectsBoth(t *testing.T) {
 	f := mustParse(t, "resources:\n  - a\nresources:\n  - b\n")
 	if len(f.Refs) != 2 {
 		t.Fatalf("got %+v", f.Refs)
+	}
+	if len(f.DuplicateKeys) != 1 || f.DuplicateKeys[0].Value != "resources" || f.DuplicateKeys[0].Start != 17 {
+		t.Fatalf("duplicate keys = %+v", f.DuplicateKeys)
 	}
 }
 
