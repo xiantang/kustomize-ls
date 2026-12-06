@@ -85,7 +85,7 @@ Command-line flags:
 
 ## Editor Config examples
 
-Start `kustomize-ls` for YAML files. It provides its full feature set in files named `kustomization.yaml`, `kustomization.yml` or `Kustomization`. In other YAML files it only answers references and hover, plus completion in JSON patch files, and stays silent otherwise.
+Start `kustomize-ls` for YAML files. It provides its full feature set in files named `kustomization.yaml`, `kustomization.yml` or `Kustomization`. Flux Kustomization documents in other YAML files support definition, references, hover, document links, diagnostics and rename for `spec.path` and `spec.components`. The server interprets paths against the nearest Git root and components relative to the deployment path. Missing directories produce warnings because the source may be another repository. For remaining YAML documents it answers references and hover, plus completion in JSON patch files, and stays silent otherwise.
 
 Neovim is tested end to end in CI. The other editor configs are examples.
 
@@ -186,6 +186,7 @@ eglot runs one server per major mode, so this replaces yaml-language-server in `
 
 | Field | Effect |
 | --- | --- |
+| Flux `spec.path`, `spec.components[]` | Opens the target kustomization, or its directory when Flux generates a kustomization. |
 | `resources`, `bases`, `components` | Opens the file, or the directory's kustomization file (`kustomization.yaml` → `.yml` → `Kustomization`, as Kustomize does). |
 | `patches[].path`, `patchesJson6902[].path`, `patchesStrategicMerge`, `replacements[].path` | Opens the patch or replacement file. |
 | `crds`, `configurations`, `generators`, `transformers`, `validators` | Opens the file or kustomization. |

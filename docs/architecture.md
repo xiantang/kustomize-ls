@@ -18,7 +18,7 @@
 
 Where we deliberately differ from Kustomize Navigator:
 
-- We activate only on recognized kustomization file names (`kustomization.yaml`, `kustomization.yml`, `Kustomization`), not on every YAML file.
+- Recognized kustomization filenames select the regular parser. In other YAML files, `internal/kustomize/flux.go` checks the Flux API group before parsing individual documents. Flux references participate in workspace navigation and rename. Only Kustomize include edges participate in cycle detection.
 - A directory without a kustomization file resolves to *nothing*, not to a link to a file that doesn't exist.
 - Cycle detection is an explicit part of the graph milestone.
 

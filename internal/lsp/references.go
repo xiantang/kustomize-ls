@@ -26,12 +26,12 @@ func (s *Server) References(_ context.Context, params *protocol.ReferenceParams)
 		return nil, nil
 	}
 	target := path
-	if !kustomize.IsKustomizationFile(path) {
+	if !kustomize.IsKustomizationFile(path) && !kustomize.IsYAML(path) {
 		return s.locations(s.workspaceIndex().References(s.rootsFor(path), target, s.store)), nil
 	}
 	content, version, err := s.read(path)
 	if err != nil {
-		return nil, nil
+		return s.locations(s.workspaceIndex().References(s.rootsFor(path), target, s.store)), nil
 	}
 
 	if offset, ok := document.NewMapper(content).Offset(params.Position.Line, params.Position.Character); ok {

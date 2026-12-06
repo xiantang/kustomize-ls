@@ -48,15 +48,22 @@ func (s *Server) diagnosticsLoop(ctx context.Context, client protocol.Client, do
 func (s *Server) publishDiagnostics(ctx context.Context, client protocol.Client, published map[string]string) {
 	open := make(map[string]bool)
 	for _, path := range s.store.Paths() {
-		if !kustomize.IsKustomizationFile(path) {
-			continue
-		}
+
 		doc, ok := s.store.Get(path)
 		if !ok {
 			continue
 		}
+		var issues []check.Diagnostic
+		switch {
+		case kustomize.IsKustomizationFile(path):
+			issues = check.Kustomization(path, doc.Content, s.store, s.workspaceIndex())
+		case kustomize.IsFluxFile(path, doc.Content):
+			issues = check.Flux(path, doc.Content, s.store)
+		default:
+			continue
+		}
 		open[path] = true
-		diags := toProtocol(doc.Content, check.Kustomization(path, doc.Content, s.store, s.workspaceIndex()))
+		diags := toProtocol(doc.Content, issues)
 		fp := fmt.Sprint(doc.Version, diags)
 		if published[path] == fp {
 			continue

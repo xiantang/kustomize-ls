@@ -21,7 +21,7 @@ import (
 // an error, so editors stay quiet.
 func (s *Server) Definition(_ context.Context, params *protocol.DefinitionParams) (protocol.DefinitionResult, error) {
 	path, err := uri.ToPath(string(params.TextDocument.URI))
-	if err != nil || !kustomize.IsKustomizationFile(path) {
+	if err != nil || (!kustomize.IsKustomizationFile(path) && !kustomize.IsYAML(path)) {
 		return nil, nil
 	}
 
@@ -66,7 +66,10 @@ func (s *Server) read(path string) ([]byte, int32, error) {
 // for a reference whose source text is byte-for-byte unchanged at the same
 // offsets, so it never navigates using stale positions.
 func (s *Server) refAt(path string, version int32, content []byte, offset int) (kustomize.Ref, bool) {
-	f, err := kustomize.Parse(content)
+	f, err := kustomize.ParseAny(path, content)
+	if err == nil && f == nil {
+		return kustomize.Ref{}, false
+	}
 	if err == nil {
 		s.mu.Lock()
 		if prev, ok := s.lastGood[path]; !ok || version >= prev.version {

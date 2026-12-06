@@ -151,3 +151,13 @@ func looksRemote(s string) bool {
 	// A host-like first segment: has a dot and no file extension we expect.
 	return strings.Contains(first, ".") && !strings.HasSuffix(first, ".yaml") && !strings.HasSuffix(first, ".yml")
 }
+
+var ErrNoSourceRoot = errors.New("no enclosing Git source root")
+var ErrNotADir = errors.New("reference must name a directory")
+
+func FluxPath(root, value string) (string, error) {
+	if hasScheme(value) || strings.HasPrefix(value, "git@") {
+		return "", ErrRemote
+	}
+	return filepath.Join(root, filepath.Clean("/"+value)), nil
+}

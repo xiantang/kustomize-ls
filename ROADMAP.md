@@ -12,11 +12,13 @@ See [docs/architecture.md](docs/architecture.md) for the research, library choic
 | M4 | `textDocument/references` | From a kustomization, list every entry that references it, or that references the entry under the cursor. | **Done**, including from plain resource files ("which kustomizations include this file?"). |
 | M5 | Diagnostics | Missing local targets, directory without kustomization, ambiguous directory (more than one kustomization file), patches naming a directory, cycles, duplicate keys, malformed YAML. | **Done** |
 | M6 | Rendering (read-only) | `krusty` build with plugins disabled, offline preflight, unsaved buffers. Exposed as the `kustomize-ls.build` command (`:KustomizeBuild` in Neovim). | **Done** |
+| M7 | Flux Kustomizations | Navigate and rename local source paths and components. | **Done** |
 | Later | | Hover, path completion and `documentLink` are **done**. | **Done** |
+
+Future Flux work includes `dependsOn` navigation and source-path completion.
 
 **Out of scope (by decision):**
 
-- Flux `kustomize.toolkit.fluxcd.io` Kustomization objects. That is a different file format, resolved relative to a Git source root, so it belongs in a Flux-aware server.
 - Fetching or displaying remote resources. Offline-first is a core principle.
 
 Each milestone ships only when its acceptance tests pass. Nothing from a later milestone is built early.

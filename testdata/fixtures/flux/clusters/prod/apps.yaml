@@ -1,0 +1,14 @@
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: {name: apps}
+spec:
+  sourceRef: {kind: GitRepository, name: platform}
+  path: ./apps/prod
+  components: [../base]
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: {name: infra}
+spec:
+  sourceRef: {kind: GitRepository, name: platform}
+  path: /infra
