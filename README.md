@@ -1,5 +1,7 @@
 # kustomize-ls
 
+[![CI](https://github.com/xiantang/kustomize-ls/actions/workflows/ci.yml/badge.svg)](https://github.com/xiantang/kustomize-ls/actions/workflows/ci.yml)
+
 A Language Server for [Kustomize](https://kustomize.io), written in Go. It gives Neovim and any other LSP client semantic navigation between kustomizations, bases and resources.
 
 - Standalone LSP server (JSON-RPC over stdio), not tied to one editor
