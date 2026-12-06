@@ -6,6 +6,7 @@ import (
 	"context"
 	"io"
 	"log"
+	"path/filepath"
 	"sync"
 
 	"go.lsp.dev/jsonrpc2"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/xiantang/kustomize-ls/internal/document"
 	"github.com/xiantang/kustomize-ls/internal/kustomize"
+	"github.com/xiantang/kustomize-ls/internal/uri"
 )
 
 // Name is the server name reported to clients.
@@ -30,6 +32,7 @@ type Server struct {
 	mu       sync.Mutex
 	lastGood map[string]parsed // path -> last successful parse
 	conn     jsonrpc2.Conn
+	roots    []string // workspace roots from initialize
 }
 
 // parsed is a successful parse together with the content it came from, so a
@@ -74,9 +77,16 @@ func (s *Server) Serve(ctx context.Context, rwc io.ReadWriteCloser) error {
 	}
 }
 
-// Initialize advertises full-document sync and go to definition. Positions
-// use the default UTF-16 encoding.
-func (s *Server) Initialize(_ context.Context, _ *protocol.InitializeParams) (*protocol.InitializeResult, error) {
+// Initialize records the workspace roots and advertises full-document sync,
+// go to definition and find references. Positions use the default UTF-16
+// encoding.
+func (s *Server) Initialize(_ context.Context, params *protocol.InitializeParams) (*protocol.InitializeResult, error) {
+	roots := workspaceRoots(params)
+	s.mu.Lock()
+	s.roots = roots
+	s.mu.Unlock()
+	s.logger.Printf("workspace roots: %v", roots)
+
 	openClose := true
 	change := protocol.TextDocumentSyncKindFull
 	return &protocol.InitializeResult{
@@ -86,6 +96,7 @@ func (s *Server) Initialize(_ context.Context, _ *protocol.InitializeParams) (*p
 				Change:    &change,
 			},
 			DefinitionProvider: protocol.Boolean(true),
+			ReferencesProvider: protocol.Boolean(true),
 		},
 		ServerInfo: protocol.ServerInfo{
 			Name:    Name,
@@ -113,3 +124,30 @@ func (s *Server) Exit(context.Context) error {
 
 // SetTrace is accepted and ignored.
 func (s *Server) SetTrace(context.Context, *protocol.SetTraceParams) error { return nil }
+
+// workspaceRoots extracts filesystem roots from workspaceFolders, falling
+// back to the deprecated rootUri and rootPath.
+func workspaceRoots(params *protocol.InitializeParams) []string {
+	if params == nil {
+		return nil
+	}
+	var roots []string
+	if folders, ok := params.WorkspaceFolders.Get(); ok {
+		for _, f := range folders {
+			if p, err := uri.ToPath(string(f.URI)); err == nil {
+				roots = append(roots, p)
+			}
+		}
+	}
+	if len(roots) == 0 && params.RootURI != nil {
+		if p, err := uri.ToPath(string(*params.RootURI)); err == nil {
+			roots = append(roots, p)
+		}
+	}
+	if len(roots) == 0 {
+		if p, ok := params.RootPath.Get(); ok && p != "" {
+			roots = append(roots, filepath.Clean(p))
+		}
+	}
+	return roots
+}

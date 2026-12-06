@@ -5,6 +5,7 @@ package document
 import (
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 )
 
@@ -67,6 +68,18 @@ func (s *Store) Get(path string) (Document, bool) {
 	defer s.mu.RUnlock()
 	d, ok := s.docs[filepath.Clean(path)]
 	return d, ok
+}
+
+// Paths returns the paths of all open buffers, sorted.
+func (s *Store) Paths() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	paths := make([]string, 0, len(s.docs))
+	for p := range s.docs {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	return paths
 }
 
 // ReadFile returns the open buffer's content for path, or the file on disk.

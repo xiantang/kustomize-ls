@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"unicode/utf8"
 
 	yaml "go.yaml.in/yaml/v3"
@@ -13,8 +14,24 @@ import (
 // Field names a kustomization field that holds path references.
 type Field string
 
-// FieldResources is the `resources` field.
-const FieldResources Field = "resources"
+// Fields that hold path references.
+const (
+	// FieldResources items are files or kustomization directories.
+	FieldResources Field = "resources"
+	// FieldPatches items are mappings; their `path` key names a patch file.
+	FieldPatches Field = "patches"
+	// FieldPatchesJson6902 items are mappings; their `path` key names a patch file.
+	FieldPatchesJson6902 Field = "patchesJson6902"
+	// FieldPatchesStrategicMerge items are patch file paths (or inline patches,
+	// which are not references and are skipped).
+	FieldPatchesStrategicMerge Field = "patchesStrategicMerge"
+)
+
+// IsPatch reports whether references in the field must name a file (a patch),
+// as opposed to a file or a kustomization directory.
+func (f Field) IsPatch() bool {
+	return f == FieldPatches || f == FieldPatchesJson6902 || f == FieldPatchesStrategicMerge
+}
 
 // Ref is one path reference in a kustomization, e.g. an item of `resources`.
 type Ref struct {
@@ -78,26 +95,48 @@ func Parse(content []byte) (f *File, err error) {
 	}
 
 	lines := lineStarts(content)
+	add := func(field Field, n *yaml.Node) {
+		if n == nil || n.Kind != yaml.ScalarNode || n.Value == "" {
+			return
+		}
+		if start, end, ok := scalarRange(content, lines, n); ok {
+			f.Refs = append(f.Refs, Ref{Field: field, Value: n.Value, Start: start, End: end})
+		}
+	}
 	for i := 0; i+1 < len(root.Content); i += 2 {
 		key, val := root.Content[i], root.Content[i+1]
-		if key.Kind != yaml.ScalarNode || Field(key.Value) != FieldResources {
+		if key.Kind != yaml.ScalarNode || val.Kind != yaml.SequenceNode {
 			continue
 		}
-		if val.Kind != yaml.SequenceNode {
-			continue
-		}
-		for _, item := range val.Content {
-			if item.Kind != yaml.ScalarNode || item.Value == "" {
-				continue
+		switch field := Field(key.Value); field {
+		case FieldResources, FieldPatchesStrategicMerge:
+			// Inline strategic-merge patches are block scalars or contain
+			// newlines; scalarRange skips block scalars.
+			for _, item := range val.Content {
+				if !strings.Contains(item.Value, "\n") {
+					add(field, item)
+				}
 			}
-			start, end, ok := scalarRange(content, lines, item)
-			if !ok {
-				continue
+		case FieldPatches, FieldPatchesJson6902:
+			for _, item := range val.Content {
+				add(field, mappingValue(item, "path"))
 			}
-			f.Refs = append(f.Refs, Ref{Field: FieldResources, Value: item.Value, Start: start, End: end})
 		}
 	}
 	return f, nil
+}
+
+// mappingValue returns the value node for key in a mapping node, or nil.
+func mappingValue(m *yaml.Node, key string) *yaml.Node {
+	if m == nil || m.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if k := m.Content[i]; k.Kind == yaml.ScalarNode && k.Value == key {
+			return m.Content[i+1]
+		}
+	}
+	return nil
 }
 
 func lineStarts(content []byte) []int {

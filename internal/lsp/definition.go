@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"path/filepath"
 
 	"go.lsp.dev/protocol"
 	lspuri "go.lsp.dev/uri"
@@ -13,10 +12,12 @@ import (
 	"github.com/xiantang/kustomize-ls/internal/kustomize"
 	"github.com/xiantang/kustomize-ls/internal/resolve"
 	"github.com/xiantang/kustomize-ls/internal/uri"
+	"github.com/xiantang/kustomize-ls/internal/workspace"
 )
 
 // Definition resolves the path reference under the cursor in a kustomization
-// file. Anything that cannot be resolved locally yields a null result, never
+// file: a `resources` entry (file or kustomization directory) or a patch file
+// reference. Anything that cannot be resolved locally yields a null result, never
 // an error, so editors stay quiet.
 func (s *Server) Definition(_ context.Context, params *protocol.DefinitionParams) (protocol.DefinitionResult, error) {
 	path, err := uri.ToPath(string(params.TextDocument.URI))
@@ -40,7 +41,7 @@ func (s *Server) Definition(_ context.Context, params *protocol.DefinitionParams
 		return nil, nil
 	}
 
-	target, err := resolve.Resource(filepath.Dir(path), ref.Value, s.store)
+	target, err := workspace.Resolve(path, ref, s.store)
 	if err != nil {
 		if !errors.Is(err, resolve.ErrNotFound) && !errors.Is(err, resolve.ErrRemote) {
 			s.logger.Printf("definition: %q: %v", ref.Value, err)

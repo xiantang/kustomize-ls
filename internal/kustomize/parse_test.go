@@ -76,6 +76,60 @@ func TestParseCRLF(t *testing.T) {
 	}
 }
 
+func TestParsePatchPaths(t *testing.T) {
+	src := "patches:\n" +
+		"  - path: a.yaml\n" +
+		"  - target:\n" +
+		"      kind: Deployment\n" +
+		"    path: 'b.yaml'\n" +
+		"  - patch: |-\n" +
+		"      - op: replace\n" +
+		"        path: /spec/replicas\n" + // inside an inline patch: not a reference
+		"  - {path: c.yaml, target: {kind: X}}\n" +
+		"  - just-a-string\n" + // invalid in kustomize: ignored
+		"patchesJson6902:\n" +
+		"  - target: {kind: Deployment}\n" +
+		"    path: d.yaml\n" +
+		"patchesStrategicMerge:\n" +
+		"  - e.yaml\n" +
+		"  - |-\n" +
+		"    kind: Deployment\n" +
+		"  - \"kind: Deployment\\nmetadata: {}\"\n" // inline patch in a quoted string
+	f := mustParse(t, src)
+	want := []struct {
+		field      Field
+		value, raw string
+	}{
+		{FieldPatches, "a.yaml", "a.yaml"},
+		{FieldPatches, "b.yaml", "'b.yaml'"},
+		{FieldPatches, "c.yaml", "c.yaml"},
+		{FieldPatchesJson6902, "d.yaml", "d.yaml"},
+		{FieldPatchesStrategicMerge, "e.yaml", "e.yaml"},
+	}
+	if len(f.Refs) != len(want) {
+		t.Fatalf("got %d refs, want %d: %+v", len(f.Refs), len(want), f.Refs)
+	}
+	for i, w := range want {
+		r := f.Refs[i]
+		if r.Field != w.field || r.Value != w.value || tok(src, r) != w.raw {
+			t.Errorf("ref %d = %+v raw %q; want %s %q raw %q", i, r, tok(src, r), w.field, w.value, w.raw)
+		}
+	}
+}
+
+func TestFieldIsPatch(t *testing.T) {
+	for f, want := range map[Field]bool{
+		FieldResources:             false,
+		FieldPatches:               true,
+		FieldPatchesJson6902:       true,
+		FieldPatchesStrategicMerge: true,
+	} {
+		if f.IsPatch() != want {
+			t.Errorf("%s.IsPatch() = %v", f, !want)
+		}
+	}
+}
+
 func TestParseIgnoresUnrelated(t *testing.T) {
 	cases := map[string]string{
 		"empty":            "",
@@ -196,6 +250,7 @@ func FuzzParse(f *testing.F) {
 	f.Add("resources:\n  - a\n  - 'b'\n")
 	f.Add("resources: [日本, \"😀\"]\r\n")
 	f.Add("resources:\n- \"unterminated\n")
+	f.Add("patches:\n  - path: a.yaml\n    target: {kind: X}\npatchesStrategicMerge: [b]\n")
 	f.Fuzz(func(t *testing.T, src string) {
 		file, err := Parse([]byte(src))
 		if err != nil {

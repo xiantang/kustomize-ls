@@ -55,7 +55,8 @@ internal/lsp              protocol adapter: lifecycle, text sync, definition.
    ├── internal/kustomize kustomization detection + parse into a model of Refs with byte ranges
    ├── internal/resolve   Ref value -> local target (file, or directory's kustomization file)
    └── internal/uri       file:// URI <-> filesystem path
-internal/workspace        (M3) index + forward/reverse dependency graph
+internal/workspace        finds kustomization files under workspace roots; "who references X"
+                          (on-demand scan today; persistent index planned)
 ```
 
 Rules:

@@ -2,9 +2,11 @@ package lsp
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -26,7 +28,7 @@ type harness struct {
 	done   chan error
 }
 
-func newHarness(t *testing.T) *harness {
+func newHarness(t *testing.T, roots ...string) *harness {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	t.Cleanup(cancel)
@@ -40,12 +42,23 @@ func newHarness(t *testing.T) *harness {
 	t.Cleanup(func() { _ = conn.Close() })
 
 	h := &harness{t: t, ctx: ctx, server: dispatcher, done: done}
-	res, err := dispatcher.Initialize(ctx, &protocol.InitializeParams{})
+	params := &protocol.InitializeParams{}
+	if len(roots) > 0 {
+		folders := make([]protocol.WorkspaceFolder, len(roots))
+		for i, r := range roots {
+			folders[i] = protocol.WorkspaceFolder{URI: fileURI(r), Name: filepath.Base(r)}
+		}
+		params.WorkspaceFolders = protocol.NewNullable(folders)
+	}
+	res, err := dispatcher.Initialize(ctx, params)
 	if err != nil {
 		t.Fatalf("initialize: %v", err)
 	}
 	if res.Capabilities.DefinitionProvider != protocol.Boolean(true) {
 		t.Fatalf("definitionProvider = %#v", res.Capabilities.DefinitionProvider)
+	}
+	if res.Capabilities.ReferencesProvider != protocol.Boolean(true) {
+		t.Fatalf("referencesProvider = %#v", res.Capabilities.ReferencesProvider)
 	}
 	if err := dispatcher.Initialized(ctx, &protocol.InitializedParams{}); err != nil {
 		t.Fatalf("initialized: %v", err)
@@ -155,6 +168,11 @@ func TestDefinitionFromDisk(t *testing.T) {
 		{"circular a->b", "circular/a/kustomization.yaml", "../b", "circular/b/kustomization.yaml"},
 		{"circular b->a", "circular/b/kustomization.yaml", "../a", "circular/a/kustomization.yaml"},
 		{"multidoc first doc", "multidoc/kustomization.yaml", "cm.yaml", "multidoc/cm.yaml"},
+		{"patches path", "patches/kustomization.yaml", "increase_replicas.yaml", "patches/increase_replicas.yaml"},
+		{"patches path quoted, with target", "patches/kustomization.yaml", `"set_memory.yaml"`, "patches/set_memory.yaml"},
+		{"patchesJson6902 path", "patches/kustomization.yaml", "json_patch.yaml", "patches/json_patch.yaml"},
+		{"patchesStrategicMerge entry", "patches/kustomization.yaml", "strategic.yaml", "patches/strategic.yaml"},
+		{"resources next to patches", "patches/kustomization.yaml", "deployment.yaml", "patches/deployment.yaml"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -184,6 +202,10 @@ func TestDefinitionNull(t *testing.T) {
 		{"before item", "basic/overlays/dev/kustomization.yaml", "- ../../base", 0},
 		{"second document", "multidoc/kustomization.yaml", "ignored.yaml", 0},
 		{"malformed, never parsed", "malformed/kustomization.yaml", "ok.yaml", 0},
+		{"missing patch file", "patches/kustomization.yaml", "missing_patch.yaml", 0},
+		{"patch path is a directory", "patches/kustomization.yaml", "patchdir", 0},
+		{"path inside inline patch", "patches/kustomization.yaml", "/spec/replicas", 2},
+		{"patches path key", "patches/kustomization.yaml", "path: increase", 1},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -434,5 +456,132 @@ func TestShutdownExit(t *testing.T) {
 	case <-h.done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("Serve did not return after exit")
+	}
+}
+
+// references returns each result as "relative/path:line:startChar-endChar".
+func (h *harness) references(root, path string, line, char uint32) []string {
+	h.t.Helper()
+	locs, err := h.server.References(h.ctx, &protocol.ReferenceParams{
+		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
+			TextDocument: protocol.TextDocumentIdentifier{URI: fileURI(path)},
+			Position:     protocol.Position{Line: line, Character: char},
+		},
+		Context: protocol.ReferenceContext{IncludeDeclaration: true},
+	})
+	if err != nil {
+		h.t.Fatalf("references: %v", err)
+	}
+	out := make([]string, 0, len(locs))
+	for _, l := range locs {
+		p, err := uri.ToPath(string(l.URI))
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		rel, _ := filepath.Rel(root, p)
+		if l.Range.Start.Line != l.Range.End.Line {
+			h.t.Errorf("multi-line range %+v", l.Range)
+		}
+		out = append(out, fmt.Sprintf("%s:%d:%d-%d", filepath.ToSlash(rel), l.Range.Start.Line, l.Range.Start.Character, l.Range.End.Character))
+	}
+	return out
+}
+
+func TestReferences(t *testing.T) {
+	root := fixture(t, "")
+	h := newHarness(t, root)
+	base := fixture(t, "basic/base/kustomization.yaml")
+
+	cases := []struct {
+		name, file, needle string
+		want               []string
+	}{
+		{
+			// Cursor not on an entry: who references this kustomization?
+			name: "base kustomization from its apiVersion line", file: "basic/base/kustomization.yaml", needle: "apiVersion",
+			want: []string{
+				"basic/overlays/dev/kustomization.yaml:4:4-14",
+				"basic/overlays/prod/kustomization.yaml:3:12-24", // quoted token, quotes included
+			},
+		},
+		{
+			name: "file entry", file: "basic/base/kustomization.yaml", needle: "deployment.yaml",
+			want: []string{"basic/base/kustomization.yaml:3:4-19"},
+		},
+		{
+			name: "directory entry resolves to the base", file: "basic/overlays/dev/kustomization.yaml", needle: "../../base",
+			want: []string{
+				"basic/overlays/dev/kustomization.yaml:4:4-14",
+				"basic/overlays/prod/kustomization.yaml:3:12-24",
+			},
+		},
+		{
+			name: "patch path", file: "patches/kustomization.yaml", needle: "increase_replicas.yaml",
+			want: []string{"patches/kustomization.yaml:5:10-32"},
+		},
+		{
+			name: "circular", file: "circular/a/kustomization.yaml", needle: "kind",
+			want: []string{"circular/b/kustomization.yaml:3:4-8"},
+		},
+		{
+			name: "nested Kustomization file", file: "nested/common/Kustomization", needle: "kind",
+			want: []string{"nested/base/kustomization.yml:3:4-13"},
+		},
+		{name: "unresolvable entry", file: "missing/kustomization.yaml", needle: "does-not-exist.yaml", want: []string{}},
+		{name: "unreferenced kustomization", file: "basic/overlays/dev/kustomization.yaml", needle: "namePrefix", want: []string{}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			file := fixture(t, c.file)
+			line, col := pos(t, file, c.needle)
+			got := h.references(root, file, line, col+1)
+			if !slices.Equal(got, c.want) {
+				t.Errorf("got %v\nwant %v", got, c.want)
+			}
+		})
+	}
+
+	t.Run("non-kustomization file", func(t *testing.T) {
+		if got := h.references(root, fixture(t, "basic/base/deployment.yaml"), 0, 0); len(got) != 0 {
+			t.Errorf("got %v", got)
+		}
+	})
+
+	t.Run("unsaved buffer adds a reference", func(t *testing.T) {
+		prod := fixture(t, "basic/overlays/prod/kustomization.yaml")
+		h.open(prod, 1, "resources:\n  - ../../base\n  - ../../base/service.yaml\n")
+		line, col := pos(t, base, "service.yaml")
+		got := h.references(root, base, line, col)
+		want := []string{"basic/base/kustomization.yaml:4:4-16", "basic/overlays/prod/kustomization.yaml:2:4-27"}
+		if !slices.Equal(got, want) {
+			t.Errorf("got %v\nwant %v", got, want)
+		}
+	})
+}
+
+func TestReferencesWithoutWorkspaceFolders(t *testing.T) {
+	// No workspace folders: the server falls back to the nearest .git root.
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for p, c := range map[string]string{
+		"base/kustomization.yaml":       "resources: []\n",
+		"overlays/a/kustomization.yaml": "resources: [../../base]\n",
+		"deep/x/y/z/kustomization.yaml": "resources: [../../../../base]\n",
+	} {
+		full := filepath.Join(dir, p)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(c), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := newHarness(t)
+	got := h.references(dir, filepath.Join(dir, "base", "kustomization.yaml"), 0, 0)
+	want := []string{"deep/x/y/z/kustomization.yaml:0:12-28", "overlays/a/kustomization.yaml:0:12-22"}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %v\nwant %v", got, want)
 	}
 }

@@ -133,3 +133,35 @@ func TestResourceSymlinks(t *testing.T) {
 		}
 	}
 }
+
+func TestFile(t *testing.T) {
+	root := t.TempDir()
+	write(t, filepath.Join(root, "patch.yaml"), "")
+	write(t, filepath.Join(root, "dir", "kustomization.yaml"), "")
+	write(t, filepath.Join(root, "..", filepath.Base(root)+"-sibling.yaml"), "")
+
+	store := document.NewStore()
+	unsaved := filepath.Join(root, "unsaved.yaml")
+	store.Open(unsaved, 1, nil)
+
+	cases := []struct {
+		value, want string
+		err         error
+	}{
+		{"patch.yaml", filepath.Join(root, "patch.yaml"), nil},
+		{"./patch.yaml", filepath.Join(root, "patch.yaml"), nil},
+		{"../" + filepath.Base(root) + "-sibling.yaml", filepath.Join(filepath.Dir(root), filepath.Base(root)+"-sibling.yaml"), nil},
+		{"unsaved.yaml", unsaved, nil},
+		{"file://" + filepath.Join(root, "patch.yaml"), filepath.Join(root, "patch.yaml"), nil},
+		{"dir", "", ErrIsDir}, // a patch is never a directory
+		{"missing.yaml", "", ErrNotFound},
+		{"", "", ErrInvalid},
+		{"https://example.com/patch.yaml", "", ErrRemote},
+	}
+	for _, c := range cases {
+		got, err := File(root, c.value, store)
+		if !errors.Is(err, c.err) || got != c.want {
+			t.Errorf("File(%q) = %q, %v; want %q, %v", c.value, got, err, c.want, c.err)
+		}
+	}
+}
