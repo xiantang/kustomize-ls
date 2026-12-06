@@ -191,3 +191,27 @@ func TestQuote(t *testing.T) {
 		t.Errorf("got %s", got)
 	}
 }
+
+func TestMove(t *testing.T) {
+	root := tree(t, map[string]string{
+		"base/kustomization.yaml": "resources:\n  - deployment.yaml\n",
+		"base/deployment.yaml":    "kind: Deployment\n",
+		"dev/kustomization.yaml":  "resources:\n  - ../base\n",
+	})
+	ix := workspace.NewIndex(false)
+	p := Move(filepath.Join(root, "base/deployment.yaml"), filepath.Join(root, "base/deploy.yaml"), []string{root}, document.NewStore(), ix)
+	if got := apply(t, root, p); len(got) != 1 || got["base/kustomization.yaml"] != "resources:\n  - deploy.yaml\n" {
+		t.Errorf("file: %v", got)
+	}
+	p = Move(filepath.Join(root, "base"), filepath.Join(root, "core"), []string{root}, document.NewStore(), ix)
+	if got := apply(t, root, p); len(got) != 1 || got["dev/kustomization.yaml"] != "resources:\n  - ../core\n" {
+		t.Errorf("dir: %v", got)
+	}
+	// An unreferenced file and a move into itself produce nothing.
+	if p := Move(filepath.Join(root, "dev/notes.txt"), filepath.Join(root, "dev/n.txt"), []string{root}, document.NewStore(), ix); len(p.Files) != 0 {
+		t.Errorf("unreferenced: %v", p.Files)
+	}
+	if p := Move(filepath.Join(root, "base"), filepath.Join(root, "base/x"), []string{root}, document.NewStore(), ix); len(p.Files) != 0 {
+		t.Errorf("into itself: %v", p.Files)
+	}
+}

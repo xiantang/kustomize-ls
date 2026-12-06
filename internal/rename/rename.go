@@ -91,21 +91,34 @@ func New(kustomization string, ref kustomize.Ref, newValue string, roots []strin
 	if _, err := os.Lstat(to); err == nil {
 		return Plan{}, fmt.Errorf("%s already exists", newValue)
 	}
-	cFrom, cTo := canonical(from), canonical(to)
-	if workspace.Within(cTo, cFrom) {
+	if workspace.Within(canonical(to), canonical(from)) {
 		return Plan{}, errors.New("can't move a directory into itself")
 	}
+	files := ix.KustomizationFiles(roots, fsys)
+	if !slices.Contains(files, kustomization) {
+		files = append(files, kustomization)
+	}
+	return move(from, to, files, fsys, ix), nil
+}
+
+// Move plans the entry updates for moving the file or directory from to to
+// by other means (e.g. a file explorer), without validating the move
+// itself: the caller performs it.
+func Move(from, to string, roots []string, fsys workspace.FS, ix *workspace.Index) Plan {
+	if workspace.Within(canonical(to), canonical(from)) {
+		return Plan{From: from, To: to}
+	}
+	return move(from, to, ix.KustomizationFiles(roots, fsys), fsys, ix)
+}
+
+func move(from, to string, files []string, fsys workspace.FS, ix *workspace.Index) Plan {
+	cFrom, cTo := canonical(from), canonical(to)
 	moved := func(p string) (string, bool) {
 		if !workspace.Within(p, cFrom) {
 			return p, false
 		}
 		rel, _ := filepath.Rel(cFrom, p)
 		return filepath.Join(cTo, rel), true
-	}
-
-	files := ix.KustomizationFiles(roots, fsys)
-	if !slices.Contains(files, kustomization) {
-		files = append(files, kustomization)
 	}
 	plan := Plan{From: from, To: to}
 	for _, k := range files {
@@ -134,7 +147,7 @@ func New(kustomization string, ref kustomize.Ref, newValue string, roots []strin
 			plan.Files = append(plan.Files, FileEdits{Path: k, Content: content, Edits: edits})
 		}
 	}
-	return plan, nil
+	return plan
 }
 
 // canonical resolves symlinks in the longest existing prefix of p, so paths

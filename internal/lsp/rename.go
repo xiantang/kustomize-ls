@@ -13,7 +13,10 @@ import (
 	"github.com/xiantang/kustomize-ls/internal/uri"
 )
 
-var prepareRename = true
+var (
+	prepareRename = true
+	fileScheme    = "file"
+)
 
 // renameRef finds the entry under the cursor for a rename. Unlike
 // navigation, it never falls back to an older parse: the edits must apply
@@ -64,21 +67,65 @@ func (s *Server) Rename(_ context.Context, params *protocol.RenameParams) (*prot
 	if err != nil {
 		return nil, err
 	}
-	var changes []protocol.DocumentChange
-	for _, f := range plan.Files {
-		m := document.NewMapper(f.Content)
-		edits := make([]protocol.TextDocumentEditElement, len(f.Edits))
-		for i, e := range f.Edits {
-			edits[i] = &protocol.TextEdit{Range: toRange(m, e.Start, e.End), NewText: e.NewText}
-		}
-		id := protocol.OptionalVersionedTextDocumentIdentifier{TextDocumentIdentifier: protocol.TextDocumentIdentifier{URI: s.uriFor(f.Path)}}
-		if d, ok := s.store.Get(f.Path); ok {
-			v := d.Version
-			id.Version = &v
-		}
-		changes = append(changes, &protocol.TextDocumentEdit{TextDocument: id, Edits: edits})
-	}
+	changes := s.entryEdits(plan)
 	changes = append(changes, &protocol.RenameFile{Kind: "rename", OldURI: s.uriFor(plan.From), NewURI: lspuri.URI(uri.FromPath(plan.To))})
+	return &protocol.WorkspaceEdit{DocumentChanges: changes}, nil
+}
+
+// entryEdits converts the entry updates of plans into text document edits,
+// one per kustomization file. An entry touched by several plans is edited
+// once, by the first.
+func (s *Server) entryEdits(plans ...rename.Plan) []protocol.DocumentChange {
+	type key struct {
+		path  string
+		start int
+	}
+	seen := map[key]bool{}
+	byPath := map[string]*protocol.TextDocumentEdit{}
+	var changes []protocol.DocumentChange
+	for _, plan := range plans {
+		for _, f := range plan.Files {
+			m := document.NewMapper(f.Content)
+			tde := byPath[f.Path]
+			if tde == nil {
+				id := protocol.OptionalVersionedTextDocumentIdentifier{TextDocumentIdentifier: protocol.TextDocumentIdentifier{URI: s.uriFor(f.Path)}}
+				if d, ok := s.store.Get(f.Path); ok {
+					v := d.Version
+					id.Version = &v
+				}
+				tde = &protocol.TextDocumentEdit{TextDocument: id}
+				byPath[f.Path] = tde
+				changes = append(changes, tde)
+			}
+			for _, e := range f.Edits {
+				if seen[key{f.Path, e.Start}] {
+					continue
+				}
+				seen[key{f.Path, e.Start}] = true
+				tde.Edits = append(tde.Edits, &protocol.TextEdit{Range: toRange(m, e.Start, e.End), NewText: e.NewText})
+			}
+		}
+	}
+	return changes
+}
+
+// WillRenameFiles updates kustomization entries before the client moves
+// files or directories itself (e.g. from a file explorer). Problems never
+// block the move: they only mean no edits for that file.
+func (s *Server) WillRenameFiles(_ context.Context, params *protocol.RenameFilesParams) (*protocol.WorkspaceEdit, error) {
+	var plans []rename.Plan
+	for _, f := range params.Files {
+		from, err1 := uri.ToPath(f.OldURI)
+		to, err2 := uri.ToPath(f.NewURI)
+		if err1 != nil || err2 != nil || from == to {
+			continue
+		}
+		plans = append(plans, rename.Move(from, to, s.rootsFor(from), s.store, s.workspaceIndex()))
+	}
+	changes := s.entryEdits(plans...)
+	if len(changes) == 0 {
+		return nil, nil
+	}
 	return &protocol.WorkspaceEdit{DocumentChanges: changes}, nil
 }
 

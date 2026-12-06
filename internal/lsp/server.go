@@ -134,6 +134,11 @@ func (s *Server) Initialize(_ context.Context, params *protocol.InitializeParams
 				TriggerCharacters: []string{"/", " ", "="},
 			},
 			RenameProvider: &protocol.RenameOptions{PrepareProvider: &prepareRename},
+			Workspace: &protocol.WorkspaceOptions{FileOperations: &protocol.FileOperationOptions{
+				WillRename: protocol.FileOperationRegistrationOptions{Filters: []protocol.FileOperationFilter{
+					{Scheme: &fileScheme, Pattern: protocol.FileOperationPattern{Glob: "**"}},
+				}},
+			}},
 			ExecuteCommandProvider: protocol.ExecuteCommandOptions{
 				Commands: []string{CommandBuild},
 			},

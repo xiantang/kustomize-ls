@@ -1132,3 +1132,52 @@ func TestRename(t *testing.T) {
 		t.Errorf("existing target: %v", err)
 	}
 }
+
+func TestWillRenameFiles(t *testing.T) {
+	dir := t.TempDir()
+	h := newHarness(t, dir)
+	write := func(p, content string) string {
+		full := filepath.Join(dir, p)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return full
+	}
+	write("base/kustomization.yaml", "resources:\n  - deployment.yaml\n")
+	write("base/deployment.yaml", "kind: Deployment\n")
+	write("dev/kustomization.yaml", "resources:\n  - ../base\n  - ../base/deployment.yaml\n")
+	write("prod/kustomization.yaml", "resources:\n  - '../base'\n")
+
+	edit, err := h.server.WillRenameFiles(h.ctx, &protocol.RenameFilesParams{Files: []protocol.FileRename{
+		{OldURI: string(fileURI(filepath.Join(dir, "base"))), NewURI: string(fileURI(filepath.Join(dir, "core")))},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, c := range edit.DocumentChanges {
+		tde, ok := c.(*protocol.TextDocumentEdit)
+		if !ok {
+			t.Fatalf("unexpected change %T (the client performs the move)", c)
+		}
+		for _, e := range tde.Edits {
+			te := e.(*protocol.TextEdit)
+			got = append(got, fmt.Sprintf("%s %d:%d %s", filepath.Base(filepath.Dir(string(tde.TextDocument.URI))), te.Range.Start.Line, te.Range.Start.Character, te.NewText))
+		}
+	}
+	want := []string{"dev 1:4 ../core", "dev 2:4 ../core/deployment.yaml", "prod 1:4 '../core'"}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+
+	// Unreferenced files: no edit.
+	edit, err = h.server.WillRenameFiles(h.ctx, &protocol.RenameFilesParams{Files: []protocol.FileRename{
+		{OldURI: string(fileURI(filepath.Join(dir, "README.md"))), NewURI: string(fileURI(filepath.Join(dir, "R.md")))},
+	}})
+	if err != nil || edit != nil {
+		t.Errorf("unreferenced: %v, %v", edit, err)
+	}
+}

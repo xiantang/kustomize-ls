@@ -1,37 +1,291 @@
-# kustomize-ls
-
 [![CI](https://github.com/xiantang/kustomize-ls/actions/workflows/ci.yml/badge.svg)](https://github.com/xiantang/kustomize-ls/actions/workflows/ci.yml)
+![Go version](https://img.shields.io/github/go-mod/go-version/xiantang/kustomize-ls)
+![License](https://img.shields.io/github/license/xiantang/kustomize-ls)
 
-A Language Server for [Kustomize](https://kustomize.io), written in Go. It gives Neovim and any other LSP client semantic navigation between kustomizations, bases and resources.
+<pre align="center">
+ _              _                  _                _
+| | ___   _ ___| |_ ___  _ __ ___ (_)_______       | |___
+| |/ / | | / __| __/ _ \| '_ ` _ \| |_  / _ \_____ | / __|
+|   <| |_| \__ \ || (_) | | | | | | |/ /  __/_____|| \__ \
+|_|\_\\__,_|___/\__\___/|_| |_| |_|_/___\___|      |_|___/
+</pre>
 
-- Standalone LSP server (JSON-RPC over stdio), not tied to one editor
-- Offline: no cluster, no network, never runs plugins or external programs
-- Understands unsaved editor buffers
+## Kustomize Language Server
 
-> **Status:** all roadmap milestones (M1–M6) are implemented. See [ROADMAP.md](ROADMAP.md) for what's next and [docs/architecture.md](docs/architecture.md) for the design.
+kustomize-ls is a [Language Server Protocol](https://microsoft.github.io/language-server-protocol/) implementation for [Kustomize](https://kustomize.io), written in Go. It brings JetBrains-style Kustomize navigation (go to definition, find references, rename with usages, completion and diagnostics) to Neovim and any other LSP client.
+
+- **Standalone**: one binary speaking LSP over stdio, not tied to an editor.
+- **Offline**: no cluster, no network, never runs plugins or external programs.
+- **Live**: unsaved editor buffers count everywhere, including rendering.
+
+<!-- vim-markdown-toc GFM -->
+
+- [Getting Started](#getting-started)
+  - [Installation](#installation)
+  - [Integration with yaml-language-server](#integration-with-yaml-language-server)
+- [Configuration options](#configuration-options)
+- [Editor Config examples](#editor-config-examples)
+  - [Neovim](#neovim)
+    - [Built-in LSP setup](#built-in-lsp-setup)
+    - [Rendering command](#rendering-command)
+    - [nvim-tree renames](#nvim-tree-renames)
+  - [Helix](#helix)
+  - [coc.nvim](#cocnvim)
+  - [Emacs eglot](#emacs-eglot)
+- [Features](#features)
+- [Rendering safety](#rendering-safety)
+- [Contributing](#contributing)
+- [License](#license)
+
+<!-- vim-markdown-toc -->
+
+## Getting Started
+
+### Installation
+
+There are no packaged releases yet. Install from source with Go 1.27+:
+
+```bash
+go install github.com/xiantang/kustomize-ls/cmd/kustomize-ls@latest
+```
+
+or build a checkout:
+
+```bash
+git clone https://github.com/xiantang/kustomize-ls
+cd kustomize-ls
+go install ./cmd/kustomize-ls
+```
+
+Make sure `$(go env GOPATH)/bin` is on your `PATH`, then check with `kustomize-ls --version`.
+
+### Integration with [yaml-language-server](https://github.com/redhat-developer/yaml-language-server)
+
+kustomize-ls only understands Kustomize semantics. It is meant to run **next to** yaml-language-server, which provides schemas, YAML formatting and Kubernetes validation. Both servers can attach to the same buffer.
+
+> [!TIP]
+>
+> If yaml-language-server validates kustomize patches against the Kubernetes schema, partial manifests such as strategic-merge patches report errors like `Missing property "selector"`. Don't apply the `kubernetes` schema to patch files, or filter those messages for them.
+
+## Configuration options
+
+kustomize-ls needs no configuration. Workspace folders come from the client, and the server finds kustomizations in them by itself.
+
+Command-line flags:
+
+| Flag | Effect |
+| --- | --- |
+| `--log-file PATH` | Append logs to a file instead of stderr. |
+| `--version` | Print the version and exit. |
+| `--stdio` | Accepted for compatibility with clients that pass it. stdio is always used. |
+
+## Editor Config examples
+
+Start `kustomize-ls` for YAML files. It provides its full feature set in files named `kustomization.yaml`, `kustomization.yml` or `Kustomization`. In other YAML files it only answers references and hover, plus completion in JSON patch files, and stays silent otherwise.
+
+Neovim is tested end to end in CI. The other editor configs are examples.
+
+### Neovim
+
+Requires Neovim 0.11+. No plugins needed. Try it with the bundled minimal config:
+
+```bash
+nvim -u editors/nvim/kustomize-ls.lua testdata/fixtures/basic/overlays/dev/kustomization.yaml
+```
+
+Then put the cursor on `../../base` and use `gd` (definition), `grr` (references), `grn` (rename), `K` (hover), or `:KustomizeBuild`.
+
+#### Built-in LSP setup
+
+```lua
+-- Kustomization files without an extension need a filetype.
+vim.filetype.add({ filename = { Kustomization = "yaml" } })
+
+vim.lsp.config("kustomize_ls", {
+  cmd = { "kustomize-ls" },
+  filetypes = { "yaml" },
+  root_dir = function(bufnr, on_dir)
+    local fname = vim.api.nvim_buf_get_name(bufnr)
+    local name = vim.fs.basename(fname)
+    local root = vim.fs.root(bufnr, { ".git" })
+    if name == "kustomization.yaml" or name == "kustomization.yml" or name == "Kustomization" then
+      on_dir(root or vim.fs.dirname(fname))
+    elseif root then
+      on_dir(root) -- other YAML in a repo: references, hover, patch completion
+    end
+  end,
+})
+vim.lsp.enable("kustomize_ls")
+```
+
+#### Rendering command
+
+`:KustomizeBuild` renders the current kustomization into a read-only split. Copy the command from [editors/nvim/kustomize-ls.lua](editors/nvim/kustomize-ls.lua). It calls the `kustomize-ls.build` command:
+
+```lua
+client:request("workspace/executeCommand", {
+  command = "kustomize-ls.build",
+  arguments = { vim.uri_from_bufnr(0) },
+}, handler, 0)
+```
+
+#### nvim-tree renames
+
+Neither Neovim nor nvim-tree sends `workspace/willRenameFiles` by itself. To update kustomization entries when you rename files in nvim-tree, source [editors/nvim/nvim-tree-rename.lua](editors/nvim/nvim-tree-rename.lua) after `require("nvim-tree").setup(...)`:
+
+```lua
+dofile("/path/to/kustomize-ls/editors/nvim/nvim-tree-rename.lua")
+```
+
+### Helix
+
+In `languages.toml`:
+
+```toml
+[language-server.kustomize-ls]
+command = "kustomize-ls"
+
+[[language]]
+name = "yaml"
+language-servers = ["yaml-language-server", "kustomize-ls"]
+```
+
+### coc.nvim
+
+In `:CocConfig`:
+
+```json
+"languageserver": {
+  "kustomize": {
+    "command": "kustomize-ls",
+    "filetypes": ["yaml"],
+    "rootPatterns": [".git", "kustomization.yaml"]
+  }
+}
+```
+
+### Emacs eglot
+
+eglot runs one server per major mode, so this replaces yaml-language-server in `yaml-mode` buffers:
+
+```elisp
+(with-eval-after-load 'eglot
+  (add-to-list 'eglot-server-programs '(yaml-mode . ("kustomize-ls"))))
+```
 
 ## Features
 
-| Feature | Notes |
-|---|---|
-| **Go to definition** | On any local path entry: `resources`, `bases`, `components`, `crds`, `configurations`, `generators`, `transformers`, `validators`, `patches[].path`, `patchesJson6902[].path`, `patchesStrategicMerge`, `replacements[].path`, `configMapGenerator`/`secretGenerator` `files` (incl. `key=path`) / `envs` / `env`, `helmCharts` `valuesFile` / `additionalValuesFiles`, `openapi.path`. A directory opens its kustomization file. |
-| **Find references** | On an entry: every entry in the workspace pointing at the same file. Elsewhere in a kustomization: every entry pointing at it ("which overlays use this base?"). In any other YAML file (e.g. `deployment.yaml`): the kustomizations that include it. |
-| **Rename** | On a path entry (e.g. `- service.yaml`, `- ../../base`): moves the file or directory and rewrites every entry in the workspace that refers to it, keeping each entry's quoting and `./` style. Moving a directory to another depth also fixes the moved kustomizations' own `../` entries. |
-| **Diagnostics** | Invalid YAML, duplicate keys, missing files, directories without (or with several) kustomization files, patches naming a directory, circular includes. Updated as you type and when files change on disk. |
-| **Hover** | What an entry resolves to (or why not). Elsewhere, and in plain resource files: which kustomizations reference this file. |
-| **Path completion** | Files and directories while typing a path field. |
-| **JSON patch completion** | In a JSON 6902 patch file (`- op: … path: …`): operation keys, `op` values, and `path`/`from` pointer segments taken from the resources the patch targets (via the referencing kustomization's `target:` selector, following bases). |
-| **Document links** | Clickable entries, for clients that use them. |
-| **Render** | `kustomize-ls.build` command (`:KustomizeBuild` in Neovim): runs the official Kustomize build engine offline. Unsaved buffers are included. |
+<details open>
+  <summary>
+    <b>Go-To-Definition</b>
+  </summary>
 
-Common to all features:
+| Field | Effect |
+| --- | --- |
+| `resources`, `bases`, `components` | Opens the file, or the directory's kustomization file (`kustomization.yaml` → `.yml` → `Kustomization`, as Kustomize does). |
+| `patches[].path`, `patchesJson6902[].path`, `patchesStrategicMerge`, `replacements[].path` | Opens the patch or replacement file. |
+| `crds`, `configurations`, `generators`, `transformers`, `validators` | Opens the file or kustomization. |
+| `configMapGenerator` / `secretGenerator` `files` (incl. `key=path`), `envs`, `env` | Opens the data file. Only the path part of `key=path` is a link. |
+| `helmCharts` `valuesFile` / `additionalValuesFiles`, `openapi.path` | Opens the file. |
 
-- Editing features apply to files named `kustomization.yaml`, `kustomization.yml` or `Kustomization`. Other files get references and hover, plus completion in JSON patch files.
-- Unsaved buffers take priority over disk.
-- Positions are UTF-16 correct.
-- Remote resources (`https://…`, `git@…`, `github.com/…?ref=…`) are recognized and never fetched.
+Remote entries (`https://…`, `git@…`, `github.com/org/repo?ref=…`) are recognized and never fetched.
 
-### Rendering safety
+</details>
+
+<details>
+  <summary>
+    <b>Find References</b>
+  </summary>
+
+| Cursor position | Effect |
+| --- | --- |
+| On a path entry | Every entry in the workspace pointing at the same target. |
+| Elsewhere in a kustomization | Every entry including this kustomization ("which overlays use this base?"). |
+| In any other YAML file (e.g. `deployment.yaml`) | The kustomization entries that include this file. |
+
+</details>
+
+<details>
+  <summary>
+    <b>Rename</b>
+  </summary>
+
+| Trigger | Effect |
+| --- | --- |
+| Rename on a path entry (`- service.yaml`, `- ../../base`) | Moves the file or directory and rewrites every entry in the workspace that refers to it, keeping each entry's quoting and `./` style. |
+| Moving a directory to another depth | Also fixes the `../` entries inside the moved kustomizations. |
+| Renaming in a file explorer (`workspace/willRenameFiles`) | The same entry updates, applied by the client. For nvim-tree, see [nvim-tree renames](#nvim-tree-renames). |
+
+Rename refuses with a reason when the new name exists, is remote, or would move a directory into itself.
+
+</details>
+
+<details>
+  <summary>
+    <b>Autocomplete</b>
+  </summary>
+
+| Context | Effect |
+| --- | --- |
+| Path fields in a kustomization | Files and directories relative to the kustomization. Directories come first, and hidden entries appear only after typing `.`. |
+| JSON 6902 patch files: keys | `op`, `path`, `value`, `from`, without the keys the operation already has. |
+| JSON 6902 patch files: `op` | `add`, `remove`, `replace`, `move`, `copy`, `test`. |
+| JSON 6902 patch files: `path` / `from` | JSON pointer segments from the resources the patch actually targets, found through the referencing kustomization's `target:` selector and its resources, following bases. |
+
+</details>
+
+<details>
+  <summary>
+    <b>Hover</b>
+  </summary>
+
+| Cursor position | Effect |
+| --- | --- |
+| On a path entry | What the entry resolves to, or why it doesn't. |
+| Elsewhere in a kustomization, or in a resource file | How many kustomization entries reference this file. |
+
+</details>
+
+<details>
+  <summary>
+    <b>Diagnostics</b>
+  </summary>
+
+Updated as you type and when files change on disk:
+
+| Code | Problem |
+| --- | --- |
+| `yaml-syntax` | Invalid YAML. |
+| `duplicate-key` | A top-level key appears twice. |
+| `not-found` | The referenced file or directory doesn't exist. |
+| `no-kustomization` | A directory entry without a kustomization file. |
+| `ambiguous-kustomization` | A directory with more than one kustomization file. |
+| `not-a-file` | A patch or other file-only field names a directory. |
+| `cycle` | Circular includes, e.g. `circular reference: . → ../b → .`. |
+
+</details>
+
+<details>
+  <summary>
+    <b>Rendering</b>
+  </summary>
+
+The `kustomize-ls.build` command (`:KustomizeBuild` in Neovim) runs the official Kustomize build engine on the current kustomization and returns the rendered YAML. Unsaved buffers are included. See [Rendering safety](#rendering-safety).
+
+</details>
+
+<details>
+  <summary>
+    <b>Document links</b>
+  </summary>
+
+Every resolvable entry is a clickable link, for clients that show `textDocument/documentLink`.
+
+</details>
+
+All features report positions in UTF-16, as LSP requires, so lines with non-ASCII text such as CJK or emoji work correctly.
+
+## Rendering safety
 
 `kustomize-ls.build` uses `sigs.k8s.io/kustomize/api/krusty` with:
 
@@ -40,44 +294,11 @@ Common to all features:
 
 Before building, it walks the kustomization graph offline. If any reference is remote or missing, it refuses to build, because Kustomize would otherwise try to fetch it with git or HTTP.
 
-## Install
+## Contributing
 
-```sh
-go install github.com/xiantang/kustomize-ls/cmd/kustomize-ls@latest
-```
+Issues and pull requests are welcome. See [ROADMAP.md](ROADMAP.md) for what's planned and [docs/architecture.md](docs/architecture.md) for the design.
 
-Requires Go 1.27+.
-
-## Neovim (0.11+)
-
-Try it with the bundled minimal config:
-
-```sh
-nvim -u editors/nvim/kustomize-ls.lua testdata/fixtures/basic/overlays/dev/kustomization.yaml
-```
-
-Then put the cursor on `../../base` and try:
-
-- `gd` for go to definition;
-- `grr` (Neovim's default mapping) for references;
-- `K` for hover;
-- `grn` (or your rename mapping) to rename the file and its usages;
-- `:KustomizeBuild` to render the overlay.
-
-Diagnostics show up automatically. To use it in your own config, copy the `vim.lsp.config('kustomize_ls', …)`/`vim.lsp.enable('kustomize_ls')` block and the `KustomizeBuild` command from [editors/nvim/kustomize-ls.lua](editors/nvim/kustomize-ls.lua).
-
-## Other editors
-
-Run `kustomize-ls` (stdio) for YAML files named `kustomization.yaml`, `kustomization.yml` or `Kustomization`.
-
-Flags:
-
-- `--log-file PATH`: append logs to a file. Logs go to stderr by default.
-- `--version`: print the version and exit.
-
-## Development
-
-```sh
+```bash
 go vet ./...
 go test -race ./...
 scripts/nvim-smoke.sh   # headless Neovim end-to-end test
@@ -85,4 +306,4 @@ scripts/nvim-smoke.sh   # headless Neovim end-to-end test
 
 ## License
 
-Apache-2.0. See [LICENSE](LICENSE).
+kustomize-ls is open-source software licensed under the Apache-2.0 license. See [LICENSE](LICENSE).
