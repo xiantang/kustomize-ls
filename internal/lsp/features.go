@@ -96,6 +96,10 @@ func (s *Server) Hover(_ context.Context, params *protocol.HoverParams) (*protoc
 			fmt.Fprintf(&b, "→ file `%s`", rel(dir, target))
 		case errors.Is(err, resolve.ErrRemote):
 			b.WriteString("Remote reference: not resolved (kustomize-ls works offline).")
+		case errors.Is(err, resolve.ErrExternalSource):
+			fmt.Fprintf(&b, "Source %s `%s` is not mapped to this repository (no local ArtifactGenerator copy rule covers this path).", ref.Source.Kind, ref.Source.Name)
+		case err != nil && ref.Field.IsFlux() && !workspace.LocalSource(ref.Source):
+			fmt.Fprintf(&b, "Not found in this repository; source %s `%s` may come from elsewhere.", ref.Source.Kind, ref.Source.Name)
 		case errors.Is(err, resolve.ErrNoKustomization):
 			b.WriteString("⚠ Directory without a kustomization file.")
 		case errors.Is(err, resolve.ErrIsDir):

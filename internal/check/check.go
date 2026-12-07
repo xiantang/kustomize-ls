@@ -164,7 +164,7 @@ func Flux(path string, content []byte, fsys workspace.FS) []Diagnostic {
 	var out []Diagnostic
 	for _, r := range f.Refs {
 		_, err := workspace.Resolve(path, r, fsys)
-		if err != nil && !errors.Is(err, resolve.ErrRemote) {
+		if err != nil && !errors.Is(err, resolve.ErrRemote) && !errors.Is(err, resolve.ErrExternalSource) && workspace.LocalSource(r.Source) {
 			out = append(out, Diagnostic{Start: r.Start, End: r.End, Severity: Warning, Code: "flux-source-path", Message: fmt.Sprintf("%s %q: %v (sourceRef may point to another repository)", r.Field, r.Value, err)})
 		}
 	}

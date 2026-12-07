@@ -110,3 +110,78 @@ func TestFluxFieldClassification(t *testing.T) {
 		t.Error("resources misclassified")
 	}
 }
+
+func TestParseFluxSourceRef(t *testing.T) {
+	src := "apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata:\n  name: a\n  namespace: apps\n" +
+		"spec:\n  sourceRef:\n    kind: ExternalArtifact\n    name: apps\n  path: ./staging\n  components: [../c]\n" +
+		"---\napiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata:\n  name: b\n  namespace: apps\n" +
+		"spec:\n  sourceRef: {kind: GitRepository, name: repo, namespace: shared}\n  path: ./b\n"
+	f := mustParseFlux(t, src)
+	want := []SourceRef{{"ExternalArtifact", "apps", "apps"}, {"ExternalArtifact", "apps", "apps"}, {"GitRepository", "repo", "shared"}}
+	if len(f.Refs) != len(want) {
+		t.Fatalf("refs %+v", f.Refs)
+	}
+	for i, w := range want {
+		if f.Refs[i].Source != w {
+			t.Errorf("ref %d source = %+v, want %+v", i, f.Refs[i].Source, w)
+		}
+	}
+}
+
+func TestParseFluxArtifactGenerator(t *testing.T) {
+	src := `apiVersion: source.extensions.fluxcd.io/v1beta1
+kind: ArtifactGenerator
+metadata:
+  name: gen
+  namespace: flux-system
+spec:
+  sources:
+    - alias: monorepo
+      kind: GitRepository
+      name: flux-system
+    - alias: oci
+      kind: OCIRepository
+      name: charts
+      namespace: other
+  artifacts:
+    - name: apps
+      copy:
+        - from: "@monorepo/apps/base/**"
+          to: "@artifact/base/"
+        - from: "@monorepo/apps/staging/**"
+          to: "@artifact/staging"
+        - from: "@oci/**"
+          to: "@artifact/"
+        - from: "@monorepo/apps/*.yaml"
+          to: "@artifact/"
+        - from: "@monorepo/../x/**"
+          to: "@artifact/"
+        - from: "@unknown/a/**"
+          to: "@artifact/"
+        - from: "@monorepo/a/**"
+          to: "/elsewhere/"
+    - copy: [{from: "@monorepo/**", to: "@artifact/"}]
+`
+	f := mustParseFlux(t, src)
+	if len(f.Refs) != 0 || len(f.Artifacts) != 1 {
+		t.Fatalf("refs %+v artifacts %+v", f.Refs, f.Artifacts)
+	}
+	a := f.Artifacts[0]
+	git := SourceRef{"GitRepository", "flux-system", "flux-system"}
+	want := []Copy{
+		{git, "apps/base", "base"},
+		{git, "apps/staging", "staging"},
+		{SourceRef{"OCIRepository", "charts", "other"}, "", ""},
+	}
+	if a.Name != "apps" || a.Namespace != "flux-system" || len(a.Copies) != len(want) {
+		t.Fatalf("artifact %+v", a)
+	}
+	for i, w := range want {
+		if a.Copies[i] != w {
+			t.Errorf("copy %d = %+v, want %+v", i, a.Copies[i], w)
+		}
+	}
+	if !IsFluxFile("artifacts.yaml", []byte(src)) {
+		t.Error("a file with only an ArtifactGenerator is a Flux file")
+	}
+}

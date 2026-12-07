@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -15,10 +17,43 @@ import (
 // fluxGroup is the API group of Flux Kustomization objects.
 const fluxGroup = "kustomize.toolkit.fluxcd.io"
 
-// IsFluxCandidate reports whether content may contain a Flux Kustomization.
-// It is a cheap prefilter run before parsing arbitrary YAML files.
+// generatorGroup is the API group of Flux ArtifactGenerator objects.
+const generatorGroup = "source.extensions.fluxcd.io"
+
+// IsFluxCandidate reports whether content may contain a Flux Kustomization
+// or ArtifactGenerator. It is a cheap prefilter run before parsing
+// arbitrary YAML files.
 func IsFluxCandidate(content []byte) bool {
-	return bytes.Contains(content, []byte(fluxGroup))
+	return bytes.Contains(content, []byte(fluxGroup)) || HasArtifactGenerator(content)
+}
+
+// HasArtifactGenerator reports whether content may contain a Flux
+// ArtifactGenerator.
+func HasArtifactGenerator(content []byte) bool {
+	return bytes.Contains(content, []byte(generatorGroup)) && bytes.Contains(content, []byte("ArtifactGenerator"))
+}
+
+// SourceRef is the spec.sourceRef of a Flux Kustomization. Namespace
+// defaults to the Kustomization's own namespace.
+type SourceRef struct {
+	Kind, Name, Namespace string
+}
+
+// Artifact is one entry of an ArtifactGenerator's spec.artifacts: the
+// ExternalArtifact Name/Namespace it produces and how it is assembled.
+type Artifact struct {
+	Name, Namespace string
+	Copies          []Copy
+}
+
+// Copy is a directory copy rule of an artifact, `from: "@alias/Dir/**"`,
+// `to: "@artifact/Dest/"`: the tree under Dir of Source lands under Dest
+// in the artifact. Dir and Dest are slash-separated, without leading or
+// trailing slashes; "" is the root. Other copy forms (single files, other
+// globs) are not recorded.
+type Copy struct {
+	Source    SourceRef
+	Dir, Dest string
 }
 
 // IsYAML reports whether path has a YAML file extension.
@@ -77,9 +112,14 @@ func ParseFlux(content []byte) (f *File, err error) {
 			}
 			root = root.Content[0]
 		}
-		if !isFluxKustomization(root) {
+		if isKind(root, generatorGroup, "ArtifactGenerator") {
+			f.Artifacts = append(f.Artifacts, artifactsOf(root)...)
 			continue
 		}
+		if !isKind(root, fluxGroup, "Kustomization") {
+			continue
+		}
+		first := len(f.Refs)
 		spec := mappingValue(root, "spec")
 		path := mappingValue(spec, "path")
 		b.add(FieldFluxPath, path, "")
@@ -92,18 +132,115 @@ func ParseFlux(content []byte) (f *File, err error) {
 				f.Refs[len(f.Refs)-1].Base = base
 			}
 		}
+		src := sourceRefOf(mappingValue(spec, "sourceRef"), namespaceOf(root))
+		for i := first; i < len(f.Refs); i++ {
+			f.Refs[i].Source = src
+		}
 	}
 	sort.SliceStable(f.Refs, func(i, j int) bool { return f.Refs[i].Start < f.Refs[j].Start })
 	return f, nil
 }
 
-func isFluxKustomization(root *yaml.Node) bool {
+func isKind(root *yaml.Node, group, kind string) bool {
 	if root == nil || root.Kind != yaml.MappingNode {
 		return false
 	}
-	api, kind := mappingValue(root, "apiVersion"), mappingValue(root, "kind")
-	if api == nil || kind == nil || api.Kind != yaml.ScalarNode || kind.Kind != yaml.ScalarNode {
-		return false
+	return strings.HasPrefix(scalar(mappingValue(root, "apiVersion")), group+"/") && scalar(mappingValue(root, "kind")) == kind
+}
+
+// scalar returns the value of a scalar node, or "".
+func scalar(n *yaml.Node) string {
+	if n == nil || n.Kind != yaml.ScalarNode {
+		return ""
 	}
-	return strings.HasPrefix(api.Value, fluxGroup+"/") && kind.Value == "Kustomization"
+	return n.Value
+}
+
+func namespaceOf(root *yaml.Node) string {
+	return scalar(mappingValue(mappingValue(root, "metadata"), "namespace"))
+}
+
+func sourceRefOf(n *yaml.Node, defaultNamespace string) SourceRef {
+	r := SourceRef{
+		Kind:      scalar(mappingValue(n, "kind")),
+		Name:      scalar(mappingValue(n, "name")),
+		Namespace: scalar(mappingValue(n, "namespace")),
+	}
+	if r.Namespace == "" {
+		r.Namespace = defaultNamespace
+	}
+	return r
+}
+
+// artifactsOf returns the artifacts of an ArtifactGenerator object, with
+// the copy rules that are plain directory copies.
+func artifactsOf(root *yaml.Node) []Artifact {
+	ns := namespaceOf(root)
+	spec := mappingValue(root, "spec")
+	sources := make(map[string]SourceRef)
+	for _, s := range items(mappingValue(spec, "sources")) {
+		if alias := scalar(mappingValue(s, "alias")); alias != "" {
+			sources[alias] = sourceRefOf(s, ns)
+		}
+	}
+	var out []Artifact
+	for _, a := range items(mappingValue(spec, "artifacts")) {
+		art := Artifact{Name: scalar(mappingValue(a, "name")), Namespace: ns}
+		if art.Name == "" {
+			continue
+		}
+		for _, c := range items(mappingValue(a, "copy")) {
+			alias, dir, ok := copyFrom(scalar(mappingValue(c, "from")))
+			if !ok {
+				continue
+			}
+			src, known := sources[alias]
+			dest, ok := copyTo(scalar(mappingValue(c, "to")))
+			if !known || !ok {
+				continue
+			}
+			art.Copies = append(art.Copies, Copy{Source: src, Dir: dir, Dest: dest})
+		}
+		out = append(out, art)
+	}
+	return out
+}
+
+// copyFrom parses a directory copy source "@alias/dir/**" (or "@alias/**").
+func copyFrom(v string) (alias, dir string, ok bool) {
+	rest, found := strings.CutPrefix(v, "@")
+	if !found {
+		return "", "", false
+	}
+	rest, found = strings.CutSuffix(rest, "/**")
+	if !found {
+		return "", "", false
+	}
+	alias, dir, _ = strings.Cut(rest, "/")
+	dir, ok = cleanRel(dir)
+	if alias == "" || !ok || strings.ContainsAny(dir, "*?[{") {
+		return "", "", false
+	}
+	return alias, dir, true
+}
+
+// copyTo parses a copy destination "@artifact/dest/" (or "@artifact/").
+func copyTo(v string) (string, bool) {
+	rest, found := strings.CutPrefix(v, "@artifact")
+	if !found || (rest != "" && rest[0] != '/') {
+		return "", false
+	}
+	if strings.ContainsAny(rest, "*?[{") {
+		return "", false
+	}
+	return cleanRel(rest)
+}
+
+// cleanRel cleans a slash path relative to a root: "" is the root itself.
+// Paths with ".." segments are rejected.
+func cleanRel(p string) (string, bool) {
+	if slices.Contains(strings.Split(p, "/"), "..") {
+		return "", false
+	}
+	return strings.TrimPrefix(path.Clean("/"+p), "/"), true
 }

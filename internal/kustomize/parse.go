@@ -88,6 +88,8 @@ type Ref struct {
 	// Base is, for FieldFluxComponents, the spec.path of the same Flux
 	// object, which the component paths are relative to.
 	Base string
+	// Source is, for Flux fields, the spec.sourceRef of the Flux object.
+	Source SourceRef
 }
 
 // Selector is a patch target selector. Name and Namespace are regular
@@ -121,6 +123,9 @@ type File struct {
 	// DuplicateKeys are top-level keys that repeat an earlier key. yaml.v3
 	// accepts them, but Kustomize rejects the file.
 	DuplicateKeys []Span
+	// Artifacts are the artifacts declared by Flux ArtifactGenerator
+	// objects in the file (only set by ParseFlux).
+	Artifacts []Artifact
 }
 
 // RefAt returns the reference whose token contains offset. The end is

@@ -90,6 +90,8 @@ func New(kustomization string, ref kustomize.Ref, newValue string, roots []strin
 	newValue = strings.TrimSpace(newValue)
 	to, err := workspace.EntryPath(kustomization, ref, newValue)
 	switch {
+	case errors.Is(err, resolve.ErrExternalSource):
+		return Plan{}, fmt.Errorf("%q is not covered by the copy rules of the ArtifactGenerator producing %s %q", newValue, ref.Source.Kind, ref.Source.Name)
 	case errors.Is(err, resolve.ErrRemote):
 		return Plan{}, errors.New("can't rename to a remote reference")
 	case err != nil:
@@ -107,7 +109,14 @@ func New(kustomization string, ref kustomize.Ref, newValue string, roots []strin
 	if !slices.Contains(files, kustomization) {
 		files = append(files, kustomization)
 	}
-	return move(from, to, files, fsys, ix), nil
+	plan := move(from, to, files, fsys, ix)
+	if ref.Field.IsFlux() {
+		base, _ := workspace.BaseDir(kustomization, ref)
+		if _, ok := workspace.FluxValue(kustomization, ref, to, base); !ok {
+			return Plan{}, fmt.Errorf("%q can't be expressed through %s %q", newValue, ref.Source.Kind, ref.Source.Name)
+		}
+	}
+	return plan, nil
 }
 
 // Move plans the entry updates for moving the file or directory from to to
@@ -143,19 +152,30 @@ func move(from, to string, files []string, fsys workspace.FS, ix *workspace.Inde
 				continue
 			}
 			newP, pMoved := moved(workspace.Canonical(p))
-			dir := filepath.Dir(newK)
-			baseMoved := kMoved
+			var v string
 			if r.Field.IsFlux() {
-				base, _ := workspace.BaseDir(k, r)
-				dir, baseMoved = moved(workspace.Canonical(base))
-			}
-			if !baseMoved && !pMoved {
-				continue
-			}
-			v := rewrite(r.Value, dir, newP)
-			if r.Field == kustomize.FieldFluxPath && strings.HasPrefix(r.Value, "/") {
-				rel, _ := filepath.Rel(dir, newP)
-				v = "/" + filepath.ToSlash(rel)
+				// Flux values are paths inside the source artifact, not
+				// relative to the file: moving the file changes nothing.
+				base, err := workspace.BaseDir(k, r)
+				if err != nil {
+					continue
+				}
+				newBase, baseMoved := moved(workspace.Canonical(base))
+				if r.Field == kustomize.FieldFluxPath {
+					baseMoved = false
+				}
+				if !baseMoved && !pMoved {
+					continue
+				}
+				var ok bool
+				if v, ok = workspace.FluxValue(k, r, newP, newBase); !ok {
+					continue // not expressible through the source, e.g. outside an ArtifactGenerator's copy rules
+				}
+			} else {
+				if !kMoved && !pMoved {
+					continue
+				}
+				v = rewrite(r.Value, filepath.Dir(newK), newP)
 			}
 			if v == r.Value {
 				continue

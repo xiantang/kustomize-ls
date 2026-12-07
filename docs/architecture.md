@@ -18,7 +18,7 @@
 
 Where we deliberately differ from Kustomize Navigator:
 
-- Recognized kustomization filenames select the regular parser. In other YAML files, `internal/kustomize/flux.go` checks the Flux API group before parsing individual documents. Flux references participate in workspace navigation and rename. Only Kustomize include edges participate in cycle detection.
+- Recognized kustomization filenames select the regular parser. In other YAML files, `internal/kustomize/flux.go` checks the Flux API group before parsing individual documents. Flux references participate in workspace navigation and rename. `ExternalArtifact` sources are mapped back to the repository through `ArtifactGenerator` copy rules, which `internal/workspace/flux.go` indexes per Git root (rescanned at most every 3 s, files re-parsed on size or mtime change). Only Kustomize include edges participate in cycle detection.
 - A directory without a kustomization file resolves to *nothing*, not to a link to a file that doesn't exist.
 - Cycle detection is an explicit part of the graph milestone.
 

@@ -9,6 +9,7 @@ package workspace
 import (
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -325,7 +326,9 @@ func (ix *Index) CycleThrough(start, next string, fsys FS) []string {
 	return nil
 }
 
-// BaseDir returns the directory against which the entry is interpreted.
+// BaseDir returns the directory against which the entry is interpreted:
+// the kustomization's directory, the Git source root for Flux spec.path, or
+// the directory spec.path points at for Flux components.
 func BaseDir(file string, r kustomize.Ref) (string, error) {
 	if !r.Field.IsFlux() {
 		return filepath.Dir(file), nil
@@ -335,27 +338,30 @@ func BaseDir(file string, r kustomize.Ref) (string, error) {
 		return "", resolve.ErrNoSourceRoot
 	}
 	if r.Field == kustomize.FieldFluxComponents {
-		return resolve.FluxPath(root, r.Base)
+		base, err := fluxRel(kustomize.Ref{Field: kustomize.FieldFluxPath}, r.Base)
+		if err != nil {
+			return "", err
+		}
+		return fluxLocal(root, file, r.Source, base)
 	}
 	return root, nil
 }
 
+// EntryPath returns the local path the entry value of r (in file) names,
+// without checking that it exists.
 func EntryPath(file string, r kustomize.Ref, value string) (string, error) {
-	base, err := BaseDir(file, r)
+	if !r.Field.IsFlux() {
+		return resolve.LocalPath(filepath.Dir(file), value)
+	}
+	root, ok := SourceRoot(file)
+	if !ok {
+		return "", resolve.ErrNoSourceRoot
+	}
+	rel, err := fluxRel(r, value)
 	if err != nil {
 		return "", err
 	}
-	if !r.Field.IsFlux() {
-		return resolve.LocalPath(base, value)
-	}
-	root := base
-	var target string
-	if r.Field == kustomize.FieldFluxPath {
-		target, err = resolve.FluxPath(root, value)
-	} else {
-		root, _ = SourceRoot(file)
-		target, err = resolve.LocalPath(base, value)
-	}
+	target, err := fluxLocal(root, file, r.Source, rel)
 	if err != nil {
 		return "", err
 	}
@@ -363,4 +369,74 @@ func EntryPath(file string, r kustomize.Ref, value string) (string, error) {
 		return "", resolve.ErrInvalid
 	}
 	return target, nil
+}
+
+// fluxRel returns the slash path inside the source artifact that value
+// names: spec.path is relative to the artifact root, components to
+// spec.path (r.Base). "" is the artifact root.
+func fluxRel(r kustomize.Ref, value string) (string, error) {
+	if _, err := resolve.FluxPath("/", value); err != nil {
+		return "", err
+	}
+	value = filepath.ToSlash(strings.TrimSpace(value))
+	if r.Field != kustomize.FieldFluxComponents {
+		return strings.TrimPrefix(path.Clean("/"+value), "/"), nil
+	}
+	if value == "" || path.IsAbs(value) {
+		return "", resolve.ErrInvalid
+	}
+	base := strings.TrimPrefix(path.Clean("/"+filepath.ToSlash(r.Base)), "/")
+	j := path.Join(base, value)
+	switch {
+	case j == ".":
+		return "", nil
+	case j == ".." || strings.HasPrefix(j, "../"):
+		return "", resolve.ErrInvalid
+	}
+	return j, nil
+}
+
+// FluxValue returns the value that makes the Flux entry r of file name
+// target, in the style of its current value. base is where the object's
+// spec.path points (used for components, which are relative to it). It
+// fails when target is not reachable through r's source, e.g. outside the
+// copy rules of an ExternalArtifact.
+func FluxValue(file string, r kustomize.Ref, target, base string) (string, bool) {
+	root, ok := SourceRoot(file)
+	if !ok {
+		return "", false
+	}
+	t, ok := fluxArtifact(Canonical(root), file, r.Source, Canonical(target))
+	if !ok {
+		return "", false
+	}
+	old := strings.TrimSpace(r.Value)
+	var v string
+	if r.Field == kustomize.FieldFluxComponents {
+		b, ok := fluxArtifact(Canonical(root), file, r.Source, Canonical(base))
+		if !ok {
+			return "", false
+		}
+		rel, err := filepath.Rel("/"+b, "/"+t)
+		if err != nil {
+			return "", false
+		}
+		v = filepath.ToSlash(rel)
+		if strings.HasPrefix(old, "./") && !strings.HasPrefix(v, "../") {
+			v = "./" + v
+		}
+	} else {
+		switch {
+		case strings.HasPrefix(old, "/"):
+			v = "/" + t
+		case strings.HasPrefix(old, "./") || old == "." || t == "":
+			v = "./" + t
+		default:
+			v = t
+		}
+	}
+	if strings.HasSuffix(old, "/") && !strings.HasSuffix(v, "/") {
+		v += "/"
+	}
+	return v, true
 }
