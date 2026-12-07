@@ -165,3 +165,13 @@ func TestFile(t *testing.T) {
 		}
 	}
 }
+
+func TestFluxSourcePaths(t *testing.T) {
+	root := t.TempDir()
+	for input, want := range map[string]string{"": root, "./": root, "/": root, "/apps": filepath.Join(root, "apps"), "../../apps": filepath.Join(root, "apps")} {
+		got, err := FluxPath(root, input)
+		if err != nil || got != want {
+			t.Errorf("FluxPath(%q) = %q, %v; want %q", input, got, err, want)
+		}
+	}
+}

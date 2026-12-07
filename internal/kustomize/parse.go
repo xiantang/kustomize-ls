@@ -44,22 +44,35 @@ const (
 
 	// A mapping whose `path` key is an OpenAPI schema file.
 	FieldOpenAPI Field = "openapi"
+
+	// Flux kustomize.toolkit.fluxcd.io Kustomization objects (see flux.go).
+	// spec.path names a directory relative to the source root;
+	// spec.components items are relative to spec.path.
+	FieldFluxPath       Field = "spec.path"
+	FieldFluxComponents Field = "spec.components"
 )
+
+// IsFlux reports whether the field belongs to a Flux Kustomization object
+// rather than a kustomization file.
+func (f Field) IsFlux() bool { return f == FieldFluxPath || f == FieldFluxComponents }
 
 // MustBeFile reports whether references in the field must name a file. The
 // others (resources, bases, components, generators, transformers,
-// validators) may also name a kustomization directory.
+// validators, and the Flux fields) may also name a directory.
 func (f Field) MustBeFile() bool {
 	switch f {
-	case FieldResources, FieldBases, FieldComponents, FieldGenerators, FieldTransformers, FieldValidators:
+	case FieldResources, FieldBases, FieldComponents, FieldGenerators, FieldTransformers, FieldValidators,
+		FieldFluxPath, FieldFluxComponents:
 		return false
 	}
 	return true
 }
 
 // IsKustomizationEdge reports whether a reference in the field can include
-// another kustomization, forming an edge in the kustomization graph.
-func (f Field) IsKustomizationEdge() bool { return !f.MustBeFile() }
+// another kustomization, forming an edge in the kustomization graph. Flux
+// fields are not edges: Flux applies a kustomization, it doesn't include it
+// in a kustomize build.
+func (f Field) IsKustomizationEdge() bool { return !f.MustBeFile() && !f.IsFlux() }
 
 // Ref is one path reference in a kustomization, e.g. an item of `resources`.
 type Ref struct {
@@ -72,6 +85,11 @@ type Ref struct {
 	// Target is the `target:` selector of a patches/patchesJson6902 entry,
 	// if it has one.
 	Target *Selector
+	// Base is, for FieldFluxComponents, the spec.path of the same Flux
+	// object, which the component paths are relative to.
+	Base string
+	// Source is, for Flux fields, the spec.sourceRef of the Flux object.
+	Source SourceRef
 }
 
 // Selector is a patch target selector. Name and Namespace are regular
@@ -105,6 +123,9 @@ type File struct {
 	// DuplicateKeys are top-level keys that repeat an earlier key. yaml.v3
 	// accepts them, but Kustomize rejects the file.
 	DuplicateKeys []Span
+	// Artifacts are the artifacts declared by Flux ArtifactGenerator
+	// objects in the file (only set by ParseFlux).
+	Artifacts []Artifact
 }
 
 // RefAt returns the reference whose token contains offset. The end is
@@ -153,45 +174,9 @@ func Parse(content []byte) (f *File, err error) {
 		return f, nil
 	}
 
-	lines := lineStarts(content)
-	// add records scalar n as a reference. part, if non-empty, is the
-	// portion of n's value that is the path (for "key=path" entries).
-	add := func(field Field, n *yaml.Node, part string) {
-		if n == nil || n.Kind != yaml.ScalarNode || n.Value == "" || strings.Contains(n.Value, "\n") {
-			// Multi-line values are inline content, not paths.
-			return
-		}
-		start, end, ok := scalarRange(content, lines, n)
-		if !ok {
-			return
-		}
-		value := n.Value
-		if part != "" && part != value {
-			idx := bytes.LastIndex(content[start:end], []byte(part))
-			if idx < 0 {
-				return // escaped in the source; can't map the range exactly
-			}
-			start, end, value = start+idx, start+idx+len(part), part
-		}
-		f.Refs = append(f.Refs, Ref{Field: field, Value: value, Start: start, End: end})
-	}
-	addList := func(field Field, list *yaml.Node, keyValue bool) {
-		if list == nil || list.Kind != yaml.SequenceNode {
-			return
-		}
-		for _, item := range list.Content {
-			part := ""
-			if keyValue {
-				if _, after, found := strings.Cut(item.Value, "="); found {
-					part = after
-					if part == "" {
-						continue
-					}
-				}
-			}
-			add(field, item, part)
-		}
-	}
+	b := &builder{content: content, lines: lineStarts(content), f: f}
+	add, addList := b.add, b.addList
+	lines := b.lines
 
 	seenKeys := make(map[string]bool)
 	for i := 0; i+1 < len(root.Content); i += 2 {
@@ -234,6 +219,58 @@ func Parse(content []byte) (f *File, err error) {
 	}
 	sort.SliceStable(f.Refs, func(i, j int) bool { return f.Refs[i].Start < f.Refs[j].Start })
 	return f, nil
+}
+
+// builder collects Refs with exact source ranges from YAML nodes of one
+// content buffer. Both the kustomization and the Flux parser use it.
+type builder struct {
+	content []byte
+	lines   []int
+	f       *File
+}
+
+// add records scalar n as a reference. part, if non-empty, is the portion of
+// n's value that is the path (for "key=path" entries). It returns whether a
+// Ref was added.
+func (b *builder) add(field Field, n *yaml.Node, part string) bool {
+	if n == nil || n.Kind != yaml.ScalarNode || n.Value == "" || strings.Contains(n.Value, "\n") {
+		// Multi-line values are inline content, not paths.
+		return false
+	}
+	start, end, ok := scalarRange(b.content, b.lines, n)
+	if !ok {
+		return false
+	}
+	value := n.Value
+	if part != "" && part != value {
+		idx := bytes.LastIndex(b.content[start:end], []byte(part))
+		if idx < 0 {
+			return false // escaped in the source; can't map the range exactly
+		}
+		start, end, value = start+idx, start+idx+len(part), part
+	}
+	b.f.Refs = append(b.f.Refs, Ref{Field: field, Value: value, Start: start, End: end})
+	return true
+}
+
+// addList records every scalar item of a sequence node. With keyValue, items
+// of the form "key=path" contribute only their path.
+func (b *builder) addList(field Field, list *yaml.Node, keyValue bool) {
+	if list == nil || list.Kind != yaml.SequenceNode {
+		return
+	}
+	for _, item := range list.Content {
+		part := ""
+		if keyValue {
+			if _, after, found := strings.Cut(item.Value, "="); found {
+				part = after
+				if part == "" {
+					continue
+				}
+			}
+		}
+		b.add(field, item, part)
+	}
 }
 
 // items returns the items of a sequence node, or nil.

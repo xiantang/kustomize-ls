@@ -56,12 +56,21 @@ func Placeholder(kustomization string, content []byte, ref kustomize.Ref) (start
 
 // source returns the existing local path ref names.
 func source(kustomization string, ref kustomize.Ref) (string, error) {
-	from, err := resolve.LocalPath(filepath.Dir(kustomization), ref.Value)
+	from, err := workspace.EntryPath(kustomization, ref, ref.Value)
 	if errors.Is(err, resolve.ErrRemote) {
 		return "", errors.New("remote references can't be renamed")
 	}
 	if err != nil {
 		return "", fmt.Errorf("can't rename %q: %w", ref.Value, err)
+	}
+	if ref.Field.IsFlux() {
+		root, _ := workspace.SourceRoot(kustomization)
+		if workspace.Canonical(from) == workspace.Canonical(root) {
+			return "", errors.New("cannot rename the Git source root from a Flux entry")
+		}
+		if fi, err := os.Stat(from); err == nil && !fi.IsDir() {
+			return "", resolve.ErrNotADir
+		}
 	}
 	if _, err := os.Lstat(from); err != nil {
 		return "", fmt.Errorf("can't rename %q: it does not exist on disk", ref.Value)
@@ -79,8 +88,10 @@ func New(kustomization string, ref kustomize.Ref, newValue string, roots []strin
 		return Plan{}, err
 	}
 	newValue = strings.TrimSpace(newValue)
-	to, err := resolve.LocalPath(filepath.Dir(kustomization), newValue)
+	to, err := workspace.EntryPath(kustomization, ref, newValue)
 	switch {
+	case errors.Is(err, resolve.ErrExternalSource):
+		return Plan{}, fmt.Errorf("%q is not covered by the copy rules of the ArtifactGenerator producing %s %q", newValue, ref.Source.Kind, ref.Source.Name)
 	case errors.Is(err, resolve.ErrRemote):
 		return Plan{}, errors.New("can't rename to a remote reference")
 	case err != nil:
@@ -91,28 +102,35 @@ func New(kustomization string, ref kustomize.Ref, newValue string, roots []strin
 	if _, err := os.Lstat(to); err == nil {
 		return Plan{}, fmt.Errorf("%s already exists", newValue)
 	}
-	if workspace.Within(canonical(to), canonical(from)) {
+	if workspace.Within(workspace.Canonical(to), workspace.Canonical(from)) {
 		return Plan{}, errors.New("can't move a directory into itself")
 	}
-	files := ix.KustomizationFiles(roots, fsys)
+	files := ix.SourceFiles(roots, fsys)
 	if !slices.Contains(files, kustomization) {
 		files = append(files, kustomization)
 	}
-	return move(from, to, files, fsys, ix), nil
+	plan := move(from, to, files, fsys, ix)
+	if ref.Field.IsFlux() {
+		base, _ := workspace.BaseDir(kustomization, ref)
+		if _, ok := workspace.FluxValue(kustomization, ref, to, base); !ok {
+			return Plan{}, fmt.Errorf("%q can't be expressed through %s %q", newValue, ref.Source.Kind, ref.Source.Name)
+		}
+	}
+	return plan, nil
 }
 
 // Move plans the entry updates for moving the file or directory from to to
 // by other means (e.g. a file explorer), without validating the move
 // itself: the caller performs it.
 func Move(from, to string, roots []string, fsys workspace.FS, ix *workspace.Index) Plan {
-	if workspace.Within(canonical(to), canonical(from)) {
+	if workspace.Within(workspace.Canonical(to), workspace.Canonical(from)) {
 		return Plan{From: from, To: to}
 	}
-	return move(from, to, ix.KustomizationFiles(roots, fsys), fsys, ix)
+	return move(from, to, ix.SourceFiles(roots, fsys), fsys, ix)
 }
 
 func move(from, to string, files []string, fsys workspace.FS, ix *workspace.Index) Plan {
-	cFrom, cTo := canonical(from), canonical(to)
+	cFrom, cTo := workspace.Canonical(from), workspace.Canonical(to)
 	moved := func(p string) (string, bool) {
 		if !workspace.Within(p, cFrom) {
 			return p, false
@@ -123,21 +141,42 @@ func move(from, to string, files []string, fsys workspace.FS, ix *workspace.Inde
 	plan := Plan{From: from, To: to}
 	for _, k := range files {
 		content, f, err := ix.Load(k, fsys)
-		if err != nil {
+		if err != nil || f == nil {
 			continue
 		}
-		newK, kMoved := moved(canonical(k))
+		newK, kMoved := moved(workspace.Canonical(k))
 		var edits []Edit
 		for _, r := range f.Refs {
-			p, err := resolve.LocalPath(filepath.Dir(k), r.Value)
+			p, err := workspace.EntryPath(k, r, r.Value)
 			if err != nil {
 				continue
 			}
-			newP, pMoved := moved(canonical(p))
-			if !kMoved && !pMoved {
-				continue
+			newP, pMoved := moved(workspace.Canonical(p))
+			var v string
+			if r.Field.IsFlux() {
+				// Flux values are paths inside the source artifact, not
+				// relative to the file: moving the file changes nothing.
+				base, err := workspace.BaseDir(k, r)
+				if err != nil {
+					continue
+				}
+				newBase, baseMoved := moved(workspace.Canonical(base))
+				if r.Field == kustomize.FieldFluxPath {
+					baseMoved = false
+				}
+				if !baseMoved && !pMoved {
+					continue
+				}
+				var ok bool
+				if v, ok = workspace.FluxValue(k, r, newP, newBase); !ok {
+					continue // not expressible through the source, e.g. outside an ArtifactGenerator's copy rules
+				}
+			} else {
+				if !kMoved && !pMoved {
+					continue
+				}
+				v = rewrite(r.Value, filepath.Dir(newK), newP)
 			}
-			v := rewrite(r.Value, filepath.Dir(newK), newP)
 			if v == r.Value {
 				continue
 			}
@@ -148,25 +187,6 @@ func move(from, to string, files []string, fsys workspace.FS, ix *workspace.Inde
 		}
 	}
 	return plan
-}
-
-// canonical resolves symlinks in the longest existing prefix of p, so paths
-// that don't exist yet (the rename target, broken entries) compare
-// consistently with ones that do.
-func canonical(p string) string {
-	p = filepath.Clean(p)
-	var rest []string
-	for {
-		if real, err := filepath.EvalSymlinks(p); err == nil {
-			return filepath.Join(append([]string{real}, rest...)...)
-		}
-		parent := filepath.Dir(p)
-		if parent == p {
-			return filepath.Join(append([]string{p}, rest...)...)
-		}
-		rest = append([]string{filepath.Base(p)}, rest...)
-		p = parent
-	}
 }
 
 // rewrite expresses target as an entry value from dir, in the style of old.

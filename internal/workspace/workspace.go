@@ -9,6 +9,7 @@ package workspace
 import (
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -47,10 +48,27 @@ func KustomizationFiles(roots []string, fsys FS) []string {
 
 // KustomizationFiles is the cached form of the package-level function.
 func (ix *Index) KustomizationFiles(roots []string, fsys FS) []string {
+	return ix.sources(roots, fsys, false)
+}
+
+func (ix *Index) SourceFiles(roots []string, fsys FS) []string {
+	return ix.sources(roots, fsys, true)
+}
+
+func (ix *Index) sources(roots []string, fsys FS, flux bool) []string {
 	seen := make(map[string]bool)
 	var out []string
 	add := func(p string) {
 		p = filepath.Clean(p)
+		if !kustomize.IsKustomizationFile(p) {
+			if !flux || !kustomize.IsYAML(p) {
+				return
+			}
+			_, f, err := ix.load(p, fsys)
+			if err != nil || f == nil {
+				return
+			}
+		}
 		if !seen[p] {
 			seen[p] = true
 			out = append(out, p)
@@ -62,9 +80,7 @@ func (ix *Index) KustomizationFiles(roots []string, fsys FS) []string {
 		}
 	}
 	for _, p := range fsys.Paths() {
-		if kustomize.IsKustomizationFile(p) {
-			add(p)
-		}
+		add(p)
 	}
 	sort.Strings(out)
 	return out
@@ -92,7 +108,7 @@ func walk(root string) []string {
 			}
 			return nil
 		}
-		if kustomize.IsKustomizationFile(p) {
+		if kustomize.IsKustomizationFile(p) || kustomize.IsYAML(p) {
 			out = append(out, filepath.Clean(p))
 		}
 		return nil
@@ -113,6 +129,22 @@ type Reference struct {
 // semantics of its field: patches must be files; resources may also be
 // kustomization directories.
 func Resolve(kustomization string, ref kustomize.Ref, fsys resolve.FS) (string, error) {
+	if ref.Field.IsFlux() {
+		p, err := EntryPath(kustomization, ref, ref.Value)
+		if err != nil {
+			return "", err
+		}
+		switch fsys.Kind(p) {
+		case document.KindDir:
+			if ks := resolve.KustomizationFilesIn(p, fsys); len(ks) > 0 {
+				return ks[0], nil
+			}
+			return p, nil
+		case document.KindFile:
+			return "", resolve.ErrNotADir
+		}
+		return "", resolve.ErrNotFound
+	}
 	dir := filepath.Dir(kustomization)
 	if ref.Field.MustBeFile() {
 		return resolve.File(dir, ref.Value, fsys)
@@ -130,16 +162,16 @@ func References(roots []string, target string, fsys FS) []Reference {
 
 // References is the cached form of the package-level function.
 func (ix *Index) References(roots []string, target string, fsys FS) []Reference {
-	want := canonical(target)
+	want := Canonical(target)
 	var out []Reference
-	for _, k := range ix.KustomizationFiles(roots, fsys) {
+	for _, k := range ix.SourceFiles(roots, fsys) {
 		content, f, err := ix.load(k, fsys)
-		if err != nil {
+		if err != nil || f == nil {
 			continue
 		}
 		for _, r := range f.Refs {
 			got, err := Resolve(k, r, fsys)
-			if err == nil && canonical(got) == want {
+			if err == nil && (Canonical(got) == want || r.Field == kustomize.FieldFluxPath && fsys.Kind(got) == document.KindDir && within(want, Canonical(got))) {
 				out = append(out, Reference{Kustomization: k, Content: content, Ref: r})
 			}
 		}
@@ -168,15 +200,21 @@ func Roots(workspaceRoots []string, file string) []string {
 		}
 		return outer
 	}
-	for dir := filepath.Dir(file); ; dir = filepath.Dir(dir) {
-		if fi, err := os.Stat(filepath.Join(dir, ".git")); err == nil && fi != nil {
-			return []string{dir}
-		}
-		if parent := filepath.Dir(dir); parent == dir {
-			break
-		}
+	if root, ok := SourceRoot(file); ok {
+		return []string{root}
 	}
 	return []string{filepath.Dir(file)}
+}
+
+func SourceRoot(file string) (string, bool) {
+	for dir := filepath.Dir(file); ; dir = filepath.Dir(dir) {
+		if fi, err := os.Stat(filepath.Join(dir, ".git")); err == nil && fi != nil {
+			return dir, true
+		}
+		if parent := filepath.Dir(dir); parent == dir {
+			return "", false
+		}
+	}
 }
 
 // Within reports whether path is root or inside it, lexically.
@@ -193,11 +231,23 @@ func within(path, root string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-func canonical(p string) string {
-	if real, err := filepath.EvalSymlinks(p); err == nil {
-		return real
+// Canonical resolves symlinks in the longest existing prefix of p, so paths
+// that don't exist yet (the rename target, broken entries) compare
+// consistently with ones that do.
+func Canonical(p string) string {
+	p = filepath.Clean(p)
+	var rest []string
+	for {
+		if real, err := filepath.EvalSymlinks(p); err == nil {
+			return filepath.Join(append([]string{real}, rest...)...)
+		}
+		parent := filepath.Dir(p)
+		if parent == p {
+			return filepath.Join(append([]string{p}, rest...)...)
+		}
+		rest = append([]string{filepath.Base(p)}, rest...)
+		p = parent
 	}
-	return filepath.Clean(p)
 }
 
 var _ FS = (*document.Store)(nil)
@@ -216,7 +266,7 @@ func Edges(path string, fsys FS) []Edge { return (*Index)(nil).Edges(path, fsys)
 // Edges is the cached form of the package-level function.
 func (ix *Index) Edges(path string, fsys FS) []Edge {
 	_, f, err := ix.load(path, fsys)
-	if err != nil {
+	if err != nil || f == nil {
 		return nil
 	}
 	return edgesOf(path, f, fsys)
@@ -249,15 +299,15 @@ func CycleThrough(start, next string, fsys FS) []string {
 
 // CycleThrough is the cached form of the package-level function.
 func (ix *Index) CycleThrough(start, next string, fsys FS) []string {
-	want := canonical(start)
+	want := Canonical(start)
 	type node struct {
 		path   string
 		parent int
 	}
 	nodes := []node{{path: next, parent: -1}}
-	visited := map[string]bool{canonical(next): true}
+	visited := map[string]bool{Canonical(next): true}
 	for i := 0; i < len(nodes) && i < maxCycleNodes; i++ {
-		if canonical(nodes[i].path) == want {
+		if Canonical(nodes[i].path) == want {
 			var chain []string
 			for j := i; j >= 0; j = nodes[j].parent {
 				chain = append(chain, nodes[j].path)
@@ -266,7 +316,7 @@ func (ix *Index) CycleThrough(start, next string, fsys FS) []string {
 			return append([]string{start}, chain...)
 		}
 		for _, e := range ix.Edges(nodes[i].path, fsys) {
-			c := canonical(e.Target)
+			c := Canonical(e.Target)
 			if c == want || !visited[c] {
 				visited[c] = true
 				nodes = append(nodes, node{path: e.Target, parent: i})
@@ -274,4 +324,119 @@ func (ix *Index) CycleThrough(start, next string, fsys FS) []string {
 		}
 	}
 	return nil
+}
+
+// BaseDir returns the directory against which the entry is interpreted:
+// the kustomization's directory, the Git source root for Flux spec.path, or
+// the directory spec.path points at for Flux components.
+func BaseDir(file string, r kustomize.Ref) (string, error) {
+	if !r.Field.IsFlux() {
+		return filepath.Dir(file), nil
+	}
+	root, ok := SourceRoot(file)
+	if !ok {
+		return "", resolve.ErrNoSourceRoot
+	}
+	if r.Field == kustomize.FieldFluxComponents {
+		base, err := fluxRel(kustomize.Ref{Field: kustomize.FieldFluxPath}, r.Base)
+		if err != nil {
+			return "", err
+		}
+		return fluxLocal(root, file, r.Source, base)
+	}
+	return root, nil
+}
+
+// EntryPath returns the local path the entry value of r (in file) names,
+// without checking that it exists.
+func EntryPath(file string, r kustomize.Ref, value string) (string, error) {
+	if !r.Field.IsFlux() {
+		return resolve.LocalPath(filepath.Dir(file), value)
+	}
+	root, ok := SourceRoot(file)
+	if !ok {
+		return "", resolve.ErrNoSourceRoot
+	}
+	rel, err := fluxRel(r, value)
+	if err != nil {
+		return "", err
+	}
+	target, err := fluxLocal(root, file, r.Source, rel)
+	if err != nil {
+		return "", err
+	}
+	if !within(target, root) || !within(Canonical(target), Canonical(root)) {
+		return "", resolve.ErrInvalid
+	}
+	return target, nil
+}
+
+// fluxRel returns the slash path inside the source artifact that value
+// names: spec.path is relative to the artifact root, components to
+// spec.path (r.Base). "" is the artifact root.
+func fluxRel(r kustomize.Ref, value string) (string, error) {
+	if _, err := resolve.FluxPath("/", value); err != nil {
+		return "", err
+	}
+	value = filepath.ToSlash(strings.TrimSpace(value))
+	if r.Field != kustomize.FieldFluxComponents {
+		return strings.TrimPrefix(path.Clean("/"+value), "/"), nil
+	}
+	if value == "" || path.IsAbs(value) {
+		return "", resolve.ErrInvalid
+	}
+	base := strings.TrimPrefix(path.Clean("/"+filepath.ToSlash(r.Base)), "/")
+	j := path.Join(base, value)
+	switch {
+	case j == ".":
+		return "", nil
+	case j == ".." || strings.HasPrefix(j, "../"):
+		return "", resolve.ErrInvalid
+	}
+	return j, nil
+}
+
+// FluxValue returns the value that makes the Flux entry r of file name
+// target, in the style of its current value. base is where the object's
+// spec.path points (used for components, which are relative to it). It
+// fails when target is not reachable through r's source, e.g. outside the
+// copy rules of an ExternalArtifact.
+func FluxValue(file string, r kustomize.Ref, target, base string) (string, bool) {
+	root, ok := SourceRoot(file)
+	if !ok {
+		return "", false
+	}
+	t, ok := fluxArtifact(Canonical(root), file, r.Source, Canonical(target))
+	if !ok {
+		return "", false
+	}
+	old := strings.TrimSpace(r.Value)
+	var v string
+	if r.Field == kustomize.FieldFluxComponents {
+		b, ok := fluxArtifact(Canonical(root), file, r.Source, Canonical(base))
+		if !ok {
+			return "", false
+		}
+		rel, err := filepath.Rel("/"+b, "/"+t)
+		if err != nil {
+			return "", false
+		}
+		v = filepath.ToSlash(rel)
+		if strings.HasPrefix(old, "./") && !strings.HasPrefix(v, "../") {
+			v = "./" + v
+		}
+	} else {
+		switch {
+		case strings.HasPrefix(old, "/"):
+			v = "/" + t
+		case strings.HasPrefix(old, "./") || old == "." || t == "":
+			v = "./" + t
+		default:
+			v = t
+		}
+	}
+	if strings.HasSuffix(old, "/") && !strings.HasSuffix(v, "/") {
+		v += "/"
+	}
+	return v, true
 }

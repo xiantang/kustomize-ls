@@ -25,11 +25,11 @@ const maxHoverReferences = 10
 // byte offset. ok is false for other files and out-of-range positions.
 func (s *Server) kustomizationAt(u lspuri.URI, pos protocol.Position) (path string, content []byte, version int32, offset int, ok bool) {
 	path, err := uri.ToPath(string(u))
-	if err != nil || !kustomize.IsKustomizationFile(path) {
+	if err != nil || (!kustomize.IsKustomizationFile(path) && !kustomize.IsYAML(path)) {
 		return "", nil, 0, 0, false
 	}
 	content, version, err = s.read(path)
-	if err != nil {
+	if err != nil || (!kustomize.IsKustomizationFile(path) && !kustomize.IsFluxFile(path, content)) {
 		return "", nil, 0, 0, false
 	}
 	offset, ok = document.NewMapper(content).Offset(pos.Line, pos.Character)
@@ -80,18 +80,26 @@ func (s *Server) Hover(_ context.Context, params *protocol.HoverParams) (*protoc
 		return s.referencedByHover(p), nil
 	}
 	if ref, ok := s.refAt(path, version, content, offset); ok {
-		dir := filepath.Dir(path)
+		dir, _ := workspace.BaseDir(path, ref)
 		var b strings.Builder
 		r := toRange(document.NewMapper(content), ref.Start, ref.End)
 		fmt.Fprintf(&b, "**%s** `%s`\n\n", ref.Field, ref.Value)
 		target, err := workspace.Resolve(path, ref, s.store)
 		switch {
-		case err == nil && kustomize.IsKustomizationFile(target) && ref.Field.IsKustomizationEdge():
+		case err == nil && kustomize.IsKustomizationFile(target) && (ref.Field.IsKustomizationEdge() || ref.Field.IsFlux()):
 			fmt.Fprintf(&b, "→ kustomization `%s`", rel(dir, target))
+		case err == nil && ref.Field.IsFlux():
+			fmt.Fprintf(&b, "→ directory `%s` (Flux generates a kustomization)", rel(dir, target))
+		case errors.Is(err, resolve.ErrNoSourceRoot), errors.Is(err, resolve.ErrNotADir):
+			b.WriteString(err.Error())
 		case err == nil:
 			fmt.Fprintf(&b, "→ file `%s`", rel(dir, target))
 		case errors.Is(err, resolve.ErrRemote):
 			b.WriteString("Remote reference: not resolved (kustomize-ls works offline).")
+		case errors.Is(err, resolve.ErrExternalSource):
+			fmt.Fprintf(&b, "Source %s `%s` is not mapped to this repository (no local ArtifactGenerator copy rule covers this path).", ref.Source.Kind, ref.Source.Name)
+		case err != nil && ref.Field.IsFlux() && !workspace.LocalSource(ref.Source):
+			fmt.Fprintf(&b, "Not found in this repository; source %s `%s` may come from elsewhere.", ref.Source.Kind, ref.Source.Name)
 		case errors.Is(err, resolve.ErrNoKustomization):
 			b.WriteString("⚠ Directory without a kustomization file.")
 		case errors.Is(err, resolve.ErrIsDir):
@@ -134,15 +142,15 @@ func markdownHover(md string, rng *protocol.Range) *protocol.Hover {
 // DocumentLink returns a link for every entry that resolves locally.
 func (s *Server) DocumentLink(_ context.Context, params *protocol.DocumentLinkParams) ([]protocol.DocumentLink, error) {
 	path, err := uri.ToPath(string(params.TextDocument.URI))
-	if err != nil || !kustomize.IsKustomizationFile(path) {
+	if err != nil || (!kustomize.IsKustomizationFile(path) && !kustomize.IsYAML(path)) {
 		return nil, nil
 	}
 	content, _, err := s.read(path)
 	if err != nil {
 		return nil, nil
 	}
-	f, err := kustomize.Parse(content)
-	if err != nil {
+	f, err := kustomize.ParseAny(path, content)
+	if err != nil || f == nil {
 		return nil, nil
 	}
 	m := document.NewMapper(content)
@@ -161,7 +169,7 @@ func (s *Server) DocumentLink(_ context.Context, params *protocol.DocumentLinkPa
 // Completion proposes files and directories while typing a path field.
 func (s *Server) Completion(_ context.Context, params *protocol.CompletionParams) (protocol.CompletionResult, error) {
 	path, content, _, offset, ok := s.kustomizationAt(params.TextDocument.URI, params.Position)
-	if !ok {
+	if !ok || !kustomize.IsKustomizationFile(path) {
 		if path, content, offset, ok := s.yamlAt(params.TextDocument.URI, params.Position); ok {
 			return s.patchCompletion(path, content, offset), nil
 		}

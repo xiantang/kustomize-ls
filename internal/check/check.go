@@ -155,3 +155,18 @@ func describeChain(dir string, chain []string) string {
 	}
 	return strings.Join(parts, " → ")
 }
+
+func Flux(path string, content []byte, fsys workspace.FS) []Diagnostic {
+	f, err := kustomize.ParseFlux(content)
+	if err != nil {
+		return []Diagnostic{syntax(content, err)}
+	}
+	var out []Diagnostic
+	for _, r := range f.Refs {
+		_, err := workspace.Resolve(path, r, fsys)
+		if err != nil && !errors.Is(err, resolve.ErrRemote) && !errors.Is(err, resolve.ErrExternalSource) && workspace.LocalSource(r.Source) {
+			out = append(out, Diagnostic{Start: r.Start, End: r.End, Severity: Warning, Code: "flux-source-path", Message: fmt.Sprintf("%s %q: %v (sourceRef may point to another repository)", r.Field, r.Value, err)})
+		}
+	}
+	return out
+}

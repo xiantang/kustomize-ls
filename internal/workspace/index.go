@@ -86,22 +86,28 @@ type buffers interface {
 func (ix *Index) load(path string, fsys FS) ([]byte, *kustomize.File, error) {
 	if b, ok := fsys.(buffers); ok {
 		if d, open := b.Get(path); open {
-			f, err := kustomize.Parse(d.Content)
+			f, err := kustomize.ParseAny(path, d.Content)
 			return d.Content, f, err
 		}
 	}
 	if ix == nil {
+		if fi, e := os.Stat(path); e == nil && !kustomize.IsKustomizationFile(path) && (!fi.Mode().IsRegular() || fi.Size() > 1<<20) {
+			return nil, nil, nil
+		}
 		content, err := fsys.ReadFile(path)
 		if err != nil {
 			return nil, nil, err
 		}
-		f, err := kustomize.Parse(content)
+		f, err := kustomize.ParseAny(path, content)
 		return content, f, err
 	}
 
 	fi, err := os.Stat(path)
 	if err != nil {
 		return nil, nil, err
+	}
+	if !kustomize.IsKustomizationFile(path) && (!fi.Mode().IsRegular() || fi.Size() > 1<<20) {
+		return nil, nil, nil
 	}
 	key := filepath.Clean(path)
 	ix.mu.Lock()
@@ -114,8 +120,11 @@ func (ix *Index) load(path string, fsys FS) ([]byte, *kustomize.File, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	f, perr := kustomize.Parse(content)
+	f, perr := kustomize.ParseAny(path, content)
 	ix.mu.Lock()
+	if f == nil {
+		content = nil
+	}
 	ix.parsed[key] = parseEntry{size: fi.Size(), modTime: fi.ModTime(), content: content, file: f, err: perr}
 	ix.mu.Unlock()
 	return content, f, perr

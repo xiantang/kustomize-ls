@@ -1181,3 +1181,52 @@ func TestWillRenameFiles(t *testing.T) {
 		t.Errorf("unreferenced: %v, %v", edit, err)
 	}
 }
+
+func TestFluxWorkspace(t *testing.T) {
+	root := t.TempDir()
+	if err := os.CopyFS(root, os.DirFS(fixture(t, "flux"))); err != nil {
+		t.Fatal(err)
+	}
+	flux := filepath.Join(root, "clusters/prod/apps.yaml")
+	h := newHarness(t, root)
+	line, col := pos(t, flux, "./apps/prod")
+	if hover := h.hover(flux, line, col); !strings.Contains(hover, "no enclosing Git") {
+		t.Fatal(hover)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".git"), []byte("gitdir: elsewhere"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for token, target := range map[string]string{"./apps/prod": "apps/prod/kustomization.yaml", "../base": "apps/base/kustomization.yaml", "/infra": "infra"} {
+		l, c := pos(t, flux, token)
+		if got := h.definition(flux, l, c); got != filepath.Join(root, target) {
+			t.Errorf("%s definition = %s", token, got)
+		}
+	}
+	for _, target := range []string{"apps/prod/kustomization.yaml", "infra/cm.yaml"} {
+		refs := h.references(root, filepath.Join(root, target), 0, 0)
+		if len(refs) != 1 || !strings.HasPrefix(refs[0], "clusters/prod/apps.yaml:") {
+			t.Errorf("%s references = %v", target, refs)
+		}
+	}
+	id := protocol.TextDocumentIdentifier{URI: fileURI(flux)}
+	links, err := h.server.DocumentLink(h.ctx, &protocol.DocumentLinkParams{TextDocument: id})
+	if err != nil || len(links) != 3 {
+		t.Fatalf("links %v, %v", links, err)
+	}
+	edit, err := h.server.Rename(h.ctx, &protocol.RenameParams{TextDocumentPositionParams: protocol.TextDocumentPositionParams{TextDocument: id, Position: protocol.Position{Line: line, Character: col}}, NewName: "apps/live"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _ := json.Marshal(edit)
+	if !strings.Contains(string(data), `"newText":"./apps/live"`) {
+		t.Fatalf("rename %s", data)
+	}
+	content, err := os.ReadFile(flux)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.open(flux, 1, strings.Replace(string(content), "/infra", "/missing", 1))
+	h.waitDiagnostics(flux, func(ds []protocol.Diagnostic) bool {
+		return len(ds) == 1 && ds[0].Severity == protocol.DiagnosticSeverityWarning
+	})
+}
