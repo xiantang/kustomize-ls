@@ -311,13 +311,30 @@ func TestDefinitionNull(t *testing.T) {
 
 func TestDefinitionUTF16(t *testing.T) {
 	h := newHarness(t)
-	file := fixture(t, "unicode/café/kustomization.yaml")
+	// Built at test time rather than committed under testdata: Go module zips
+	// reject paths containing characters like 😀, which breaks `go install @latest`.
+	dir := filepath.Join(t.TempDir(), "café")
+	file := filepath.Join(dir, "kustomization.yaml")
+	emoji := filepath.Join(dir, "日本", "😀.yaml")
+	e := filepath.Join(dir, "é.yaml")
+	if err := os.MkdirAll(filepath.Dir(emoji), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for path, content := range map[string]string{
+		file: "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\n" +
+			"# 注释: non-ASCII content before the reference\n" +
+			"resources: ['é.yaml', 日本/😀.yaml]\n",
+		emoji: "",
+		e:     "",
+	} {
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// Line 3: resources: ['é.yaml', 日本/😀.yaml]
 	// UTF-16 columns: "resources: [" = 0..11, "'é.yaml'" = 12..19, "," = 20,
 	// " " = 21, "日本/😀.yaml" = 22..31 (😀 is a surrogate pair), "]" = 32.
 	const line = 3
-	emoji := fixture(t, "unicode/café/日本/😀.yaml")
-	e := fixture(t, "unicode/café/é.yaml")
 	cases := map[uint32]string{
 		11: "",    // '['
 		12: e,     // opening quote
