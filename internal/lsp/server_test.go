@@ -80,6 +80,12 @@ func (h *harness) waitDiagnostics(path string, ok func([]protocol.Diagnostic) bo
 
 func newHarness(t *testing.T, roots ...string) *harness {
 	t.Helper()
+	return newHarnessWith(t, nil, roots...)
+}
+
+// newHarnessWith is newHarness with initializationOptions.
+func newHarnessWith(t *testing.T, initOptions any, roots ...string) *harness {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	t.Cleanup(cancel)
 
@@ -102,6 +108,13 @@ func newHarness(t *testing.T, roots ...string) *harness {
 			},
 		},
 	}}
+	if initOptions != nil {
+		raw, err := json.Marshal(initOptions)
+		if err != nil {
+			t.Fatal(err)
+		}
+		params.InitializationOptions = raw
+	}
 	if len(roots) > 0 {
 		folders := make([]protocol.WorkspaceFolder, len(roots))
 		for i, r := range roots {

@@ -77,6 +77,11 @@ func (s *Server) Hover(_ context.Context, params *protocol.HoverParams) (*protoc
 		if err != nil {
 			return nil, nil
 		}
+		if p, content, offset, ok := s.yamlAt(params.TextDocument.URI, params.Position); ok {
+			if h := s.crdHover(p, content, offset); h != nil {
+				return h, nil
+			}
+		}
 		return s.referencedByHover(p), nil
 	}
 	if ref, ok := s.refAt(path, version, content, offset); ok {
@@ -175,7 +180,10 @@ func (s *Server) Completion(_ context.Context, params *protocol.CompletionParams
 	path, content, _, offset, ok := s.kustomizationAt(params.TextDocument.URI, params.Position)
 	if !ok || !kustomize.IsKustomizationFile(path) {
 		if path, content, offset, ok := s.yamlAt(params.TextDocument.URI, params.Position); ok {
-			return s.patchCompletion(path, content, offset), nil
+			if items, _ := s.patchCompletion(path, content, offset).(protocol.CompletionItemSlice); len(items) > 0 {
+				return items, nil
+			}
+			return s.crdCompletion(path, content, offset), nil
 		}
 		return nil, nil
 	}
