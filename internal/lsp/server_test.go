@@ -3,7 +3,9 @@ package lsp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -1246,4 +1248,48 @@ func TestFluxWorkspace(t *testing.T) {
 	h.waitDiagnostics(flux, func(ds []protocol.Diagnostic) bool {
 		return len(ds) == 1 && ds[0].Severity == protocol.DiagnosticSeverityWarning
 	})
+}
+
+// blockingRWC models os.Stdin on an idle terminal: Read blocks forever and
+// Close does not unblock it.
+type blockingRWC struct {
+	block   chan struct{}
+	entered chan struct{} // receives once per Read call
+}
+
+func (b blockingRWC) Read([]byte) (int, error) {
+	select {
+	case b.entered <- struct{}{}:
+	default:
+	}
+	<-b.block
+	return 0, io.EOF
+}
+func (blockingRWC) Write(p []byte) (int, error) { return len(p), nil }
+func (blockingRWC) Close() error                { return nil }
+
+// Cancelling the context (SIGINT/SIGTERM) must stop Serve even when the
+// transport's Read cannot be interrupted. Regression test for issue #4.
+func TestServeReturnsOnCancelWithBlockedRead(t *testing.T) {
+	rwc := blockingRWC{block: make(chan struct{}), entered: make(chan struct{}, 1)}
+	t.Cleanup(func() { close(rwc.block) })
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- New("test", nil).Serve(ctx, rwc) }()
+	select {
+	case <-rwc.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("read loop never called Read")
+	}
+	cancel()
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Serve error = %v, want context.Canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Serve did not return after context cancellation")
+	}
 }

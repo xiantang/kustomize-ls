@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"time"
 
 	"go.lsp.dev/jsonrpc2"
 	"go.lsp.dev/protocol"
@@ -23,6 +24,10 @@ import (
 // Name is the server name reported to clients.
 const Name = "kustomize-ls"
 
+// shutdownGrace bounds how long Serve waits for the connection to wind down
+// after its context is cancelled.
+const shutdownGrace = 500 * time.Millisecond
+
 // Server implements the subset of protocol.Server that kustomize-ls supports.
 // Unimplemented requests answer "method not found" via UnimplementedServer.
 type Server struct {
@@ -33,8 +38,8 @@ type Server struct {
 	store   *document.Store
 
 	mu       sync.Mutex
-	lastGood map[string]parsed // path -> last successful parse
-	conn     jsonrpc2.Conn
+	lastGood map[string]parsed     // path -> last successful parse
+	stop     context.CancelFunc    // ends Serve; set while serving
 	roots    []string              // workspace roots from initialize
 	uris     map[string]lspuri.URI // open document path -> URI as the client sent it
 
@@ -76,17 +81,30 @@ func New(version string, logger *log.Logger) *Server {
 // Serve runs the server on rwc until the connection closes or the client
 // sends `exit`.
 func (s *Server) Serve(ctx context.Context, rwc io.ReadWriteCloser) error {
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	// Install stop before newConn starts the read loop, so an `exit` that is
+	// already buffered on rwc still finds it.
+	s.mu.Lock()
+	s.stop = stop
+	s.mu.Unlock()
 	_, conn, client := newConn(ctx, s, jsonrpc2.NewStream(rwc))
 	s.mu.Lock()
-	s.conn = conn
 	s.client = client
 	s.mu.Unlock()
 	go s.diagnosticsLoop(ctx, client, conn.Done())
 
 	select {
 	case <-ctx.Done():
-		_ = conn.Close()
-		<-conn.Done()
+		// conn.Close waits for the read loop to exit, but that loop may be
+		// stuck in a read nothing can interrupt (os.Stdin on a terminal or
+		// an idle pipe). Close in the background and give up waiting after
+		// a grace period so SIGINT/SIGTERM always stop the process.
+		go func() { _ = conn.Close() }()
+		select {
+		case <-conn.Done():
+		case <-time.After(shutdownGrace):
+		}
 		return ctx.Err()
 	case <-conn.Done():
 		return conn.Err()
@@ -193,13 +211,15 @@ func (s *Server) DidChangeWatchedFiles(context.Context, *protocol.DidChangeWatch
 // Shutdown is a no-op: the server holds no external resources.
 func (s *Server) Shutdown(context.Context) error { return nil }
 
-// Exit closes the connection, which ends Serve.
+// Exit ends Serve. It cancels Serve's context rather than closing the
+// connection directly: closing waits for the read loop, which may be blocked
+// on a stdin the client keeps open after sending exit.
 func (s *Server) Exit(context.Context) error {
 	s.mu.Lock()
-	conn := s.conn
+	stop := s.stop
 	s.mu.Unlock()
-	if conn != nil {
-		go func() { _ = conn.Close() }() // don't close from inside the handler
+	if stop != nil {
+		stop()
 	}
 	return nil
 }
