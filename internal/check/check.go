@@ -68,6 +68,11 @@ func Kustomization(path string, content []byte, fsys workspace.FS, ix *workspace
 		}
 		target, err := workspace.Resolve(path, r, fsys)
 		switch {
+		case errors.Is(err, resolve.ErrNotFound) && r.Field.MustBeDir():
+			continue // kustomize creates chartHome/configHome when it pulls charts
+		case errors.Is(err, resolve.ErrNotADir):
+			at(Error, CodeNotAFile, "%s: %q is a file; this field needs a directory", r.Field, r.Value)
+			continue
 		case errors.Is(err, resolve.ErrNotFound):
 			at(Error, CodeNotFound, "%s: %q not found", r.Field, r.Value)
 			continue

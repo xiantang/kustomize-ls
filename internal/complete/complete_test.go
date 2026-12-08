@@ -121,3 +121,58 @@ func TestCandidates(t *testing.T) {
 		}
 	}
 }
+
+func TestKeyAt(t *testing.T) {
+	cases := []struct {
+		name, src, prefix string
+		keys              []string
+	}{
+		{"partial key in patches item", "patches:\n  - pa|", "pa", []string{"path"}},
+		{"full word", "patches:\n  - path|", "path", []string{"path"}},
+		{"empty item", "patches:\n- |", "", []string{"path"}},
+		{"sibling of target", "patches:\n  - target:\n      kind: X\n    p|", "p", []string{"path"}},
+		{"helm valuesFile", "helmCharts:\n  - name: c\n    val|", "val", []string{"valuesFile"}},
+		{"helm item keys", "helmCharts:\n  - |", "", []string{"additionalValuesFiles", "valuesFile"}},
+		{"generator list keys", "configMapGenerator:\n  - name: c\n    |", "", []string{"env", "envs", "files"}},
+		{"generator files", "secretGenerator:\n  - name: s\n    fi|", "fi", []string{"files"}},
+		{"openapi path", "openapi:\n  pa|", "pa", []string{"path"}},
+		{"helmGlobals", "helmGlobals:\n  c|", "c", []string{"chartHome", "configHome"}},
+		{"helmGlobals after a key", "helmGlobals:\n  chartHome: charts\n  conf|", "conf", []string{"configHome"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			cursor := strings.Index(c.src, "|")
+			content := c.src[:cursor] + c.src[cursor+1:]
+			ctx, ok := KeyAt([]byte(content), cursor)
+			if !ok {
+				t.Fatal("no key context")
+			}
+			if ctx.Prefix != c.prefix || content[ctx.Start:cursor] != c.prefix || keyNames(ctx.Keys) != strings.Join(c.keys, ",") {
+				t.Errorf("got %+v", ctx)
+			}
+		})
+	}
+	for name, src := range map[string]string{
+		"top-level key":     "pa|",
+		"resources item":    "resources:\n  - pa|",
+		"no matching key":   "patches:\n  - tar|",
+		"inside target":     "patches:\n  - target:\n      pa|",
+		"inline patch body": "patches:\n  - patch: |-\n      pa|",
+		"value after colon": "patches:\n  - path: pa|",
+	} {
+		t.Run("none/"+name, func(t *testing.T) {
+			i := strings.Index(src, "|")
+			if ctx, ok := KeyAt([]byte(src[:i]+src[i+1:]), i); ok {
+				t.Errorf("unexpected context %+v", ctx)
+			}
+		})
+	}
+}
+
+func keyNames(keys []Key) string {
+	var names []string
+	for _, k := range keys {
+		names = append(names, k.Name)
+	}
+	return strings.Join(names, ",")
+}

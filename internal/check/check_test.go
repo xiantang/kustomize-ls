@@ -130,3 +130,13 @@ func TestCheckUsesUnsavedBuffers(t *testing.T) {
 	store.Open(filepath.Join(root, "new.yaml"), 1, nil) // created in the editor, not saved
 	run(t, k, "resources: [new.yaml]\n", store, nil)
 }
+
+func TestCheckHelmGlobals(t *testing.T) {
+	root := t.TempDir()
+	write(t, filepath.Join(root, "charts", "x", "Chart.yaml"), "")
+	write(t, filepath.Join(root, "file.yaml"), "")
+	k := filepath.Join(root, "kustomization.yaml")
+	// A missing directory is fine: kustomize creates it when pulling charts.
+	run(t, k, "helmGlobals:\n  chartHome: charts\n  configHome: not-yet\n", document.NewStore(), nil)
+	run(t, k, "helmGlobals:\n  chartHome: file.yaml\n", document.NewStore(), []want{{CodeNotAFile, "file.yaml", "needs a directory"}})
+}

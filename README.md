@@ -192,6 +192,7 @@ eglot runs one server per major mode, so this replaces yaml-language-server in `
 | `crds`, `configurations`, `generators`, `transformers`, `validators` | Opens the file or kustomization. |
 | `configMapGenerator` / `secretGenerator` `files` (incl. `key=path`), `envs`, `env` | Opens the data file. Only the path part of `key=path` is a link. |
 | `helmCharts` `valuesFile` / `additionalValuesFiles`, `openapi.path` | Opens the file. |
+| `helmGlobals` `chartHome` / `configHome` | Opens the directory. A directory that doesn't exist yet is not an error: kustomize creates it when pulling charts. |
 
 Remote entries (`https://…`, `git@…`, `github.com/org/repo?ref=…`) are recognized and never fetched.
 
@@ -232,7 +233,8 @@ Rename refuses with a reason when the new name exists, is remote, or would move 
 
 | Context | Effect |
 | --- | --- |
-| Path fields in a kustomization | Files and directories relative to the kustomization. Directories come first, and hidden entries appear only after typing `.`. |
+| Path fields in a kustomization | Files and directories relative to the kustomization. Directories come first, and hidden entries appear only after typing `.`. `helmGlobals` fields offer directories only. |
+| Path keys in a kustomization | `path` in `patches` / `patchesJson6902` / `replacements` items and under `openapi`; `files` / `envs` / `env` in generator items; `valuesFile` / `additionalValuesFiles` in `helmCharts` items; `chartHome` / `configHome` under `helmGlobals`. Accepting one inserts `key: ` (or `key:` plus a `- ` item line for lists) and re-opens completion for the path, in clients that run `editor.action.triggerSuggest`. |
 | JSON 6902 patch files: keys | `op`, `path`, `value`, `from`, without the keys the operation already has. |
 | JSON 6902 patch files: `op` | `add`, `remove`, `replace`, `move`, `copy`, `test`. |
 | JSON 6902 patch files: `path` / `from` | JSON pointer segments from the resources the patch actually targets, found through the referencing kustomization's `target:` selector and its resources, following bases. |
