@@ -14,6 +14,7 @@ import (
 	"go.lsp.dev/protocol"
 	lspuri "go.lsp.dev/uri"
 
+	"github.com/xiantang/kustomize-ls/internal/crd"
 	"github.com/xiantang/kustomize-ls/internal/document"
 	"github.com/xiantang/kustomize-ls/internal/kustomize"
 	"github.com/xiantang/kustomize-ls/internal/uri"
@@ -44,6 +45,10 @@ type Server struct {
 	client       protocol.Client // server -> client calls
 	watchDynamic bool            // client supports dynamic didChangeWatchedFiles registration
 	renameFiles  bool            // client applies file renames in workspace edits
+
+	crdPaths    []string            // crdPaths setting
+	crdExpanded map[string][]string // workspace root -> files matched by crdPaths
+	crdCache    *crd.Cache
 }
 
 // parsed is a successful parse together with the content it came from, so a
@@ -70,6 +75,9 @@ func New(version string, logger *log.Logger) *Server {
 		index:    workspace.NewIndex(false),
 		uris:     make(map[string]lspuri.URI),
 		dirty:    make(chan struct{}, 1),
+
+		crdExpanded: make(map[string][]string),
+		crdCache:    crd.NewCache(),
 	}
 }
 
@@ -115,6 +123,10 @@ func (s *Server) Initialize(_ context.Context, params *protocol.InitializeParams
 	// Directory scans can be cached only if the client reports file
 	// creation and deletion; otherwise every query rescans.
 	s.index = workspace.NewIndex(dynamic)
+	if paths, ok := parseCRDPaths(params.InitializationOptions); ok {
+		s.crdPaths = paths
+		clear(s.crdExpanded)
+	}
 	s.mu.Unlock()
 	s.logger.Printf("workspace roots: %v", roots)
 
@@ -186,6 +198,7 @@ func (s *Server) Initialized(ctx context.Context, _ *protocol.InitializedParams)
 // diagnostics after files change on disk.
 func (s *Server) DidChangeWatchedFiles(context.Context, *protocol.DidChangeWatchedFilesParams) error {
 	s.workspaceIndex().InvalidateFiles()
+	s.invalidateCRDFiles()
 	s.scheduleDiagnostics()
 	return nil
 }

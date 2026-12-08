@@ -70,5 +70,5 @@ jobs:
           neovim: true
           version: stable
 
-      - name: Smoke test (go to definition, :KustomizeBuild)
+      - name: Smoke test (go to definition, :KustomizeBuild, CRD schemas)
         run: scripts/nvim-smoke.sh

@@ -373,3 +373,13 @@ func quotedLen(s []byte, quote byte) (int, bool) {
 	}
 	return len(s), true
 }
+
+// ScalarRange returns the byte range of the scalar token n in content,
+// including quotes. ok is false for block scalars and nodes whose position
+// cannot be mapped back to the source.
+func ScalarRange(content []byte, n *yaml.Node) (start, end int, ok bool) {
+	if n == nil || n.Kind != yaml.ScalarNode {
+		return 0, 0, false
+	}
+	return scalarRange(content, lineStarts(content), n)
+}

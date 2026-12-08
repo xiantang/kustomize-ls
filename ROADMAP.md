@@ -15,6 +15,8 @@ See [docs/architecture.md](docs/architecture.md) for the research, library choic
 | M7 | Flux Kustomizations | Navigate and rename local source paths and components. | **Done** |
 | Later | | Hover, path completion and `documentLink` are **done**. | **Done** |
 
+**CRD schemas from configurable paths** (first slice done). CustomResourceDefinitions come from the `crdPaths` setting (files, directories, globs) and the files kustomizations list under `crds:`. Their schemas drive key and enum completion, hover and validation (unknown fields, types, enums) of custom resources and strategic-merge patches, and JSON 6902 `path` completion for CRD targets. Parsed offline only, never fetched from a cluster or URL. Next: go to definition from a field to its CRD schema, `required` checks for full resources (not patches), and validation for JSON 6902 `value`s.
+
 Future Flux work includes `dependsOn` navigation, source-path completion, and updating `ArtifactGenerator` copy rules when a copied directory moves.
 
 **Out of scope (by decision):**

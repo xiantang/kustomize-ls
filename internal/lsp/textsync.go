@@ -72,6 +72,7 @@ func (s *Server) DidClose(_ context.Context, params *protocol.DidCloseTextDocume
 // save can change what exists on disk for other buffers.
 func (s *Server) DidSave(context.Context, *protocol.DidSaveTextDocumentParams) error {
 	s.workspaceIndex().InvalidateFiles() // the save may have created a file
+	s.invalidateCRDFiles()
 	s.scheduleDiagnostics()
 	return nil
 }

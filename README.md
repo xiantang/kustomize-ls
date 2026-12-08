@@ -75,6 +75,17 @@ kustomize-ls only understands Kustomize semantics. It is meant to run **next to*
 
 kustomize-ls needs no configuration. Workspace folders come from the client, and the server finds kustomizations in them by itself.
 
+One optional setting, passed as `initializationOptions` or through `workspace/didChangeConfiguration` (either top-level or under a `kustomize-ls` key):
+
+| Setting | Effect |
+| --- | --- |
+| `crdPaths` | Files, directories or globs (`**` matches any depth) holding CustomResourceDefinitions. Relative paths are interpreted against each workspace folder. See [CRD schemas](#crd-schemas). |
+
+```lua
+-- Neovim
+vim.lsp.config("kustomize_ls", { settings = { ["kustomize-ls"] = { crdPaths = { "crds/**/*.yaml" } } } })
+```
+
 Command-line flags:
 
 | Flag | Effect |
@@ -85,7 +96,7 @@ Command-line flags:
 
 ## Editor Config examples
 
-Start `kustomize-ls` for YAML files. It provides its full feature set in files named `kustomization.yaml`, `kustomization.yml` or `Kustomization`. Flux Kustomization documents in other YAML files support definition, references, hover, document links, diagnostics and rename for `spec.path` and `spec.components`. The server interprets paths against the nearest Git root and components relative to the deployment path. For an `ExternalArtifact` source, it maps paths through the directory copy rules (`from: "@alias/dir/**"`, `to: "@artifact/dest/"`) of the `ArtifactGenerator` that produces it, choosing the generator nearest to the Flux file when several clusters share a name. Missing directories produce warnings for `GitRepository` and mapped `ExternalArtifact` sources. Paths from `OCIRepository`, `Bucket` and unmapped `ExternalArtifact` sources still navigate when they exist locally but are never reported as missing. For remaining YAML documents it answers references and hover, plus completion in JSON patch files, and stays silent otherwise.
+Start `kustomize-ls` for YAML files. It provides its full feature set in files named `kustomization.yaml`, `kustomization.yml` or `Kustomization`. Flux Kustomization documents in other YAML files support definition, references, hover, document links, diagnostics and rename for `spec.path` and `spec.components`. The server interprets paths against the nearest Git root and components relative to the deployment path. For an `ExternalArtifact` source, it maps paths through the directory copy rules (`from: "@alias/dir/**"`, `to: "@artifact/dest/"`) of the `ArtifactGenerator` that produces it, choosing the generator nearest to the Flux file when several clusters share a name. Missing directories produce warnings for `GitRepository` and mapped `ExternalArtifact` sources. Paths from `OCIRepository`, `Bucket` and unmapped `ExternalArtifact` sources still navigate when they exist locally but are never reported as missing. For remaining YAML documents it answers references and hover, plus completion in JSON patch files and [CRD-backed](#crd-schemas) custom resources, and stays silent otherwise.
 
 Neovim is tested end to end in CI. The other editor configs are examples.
 
@@ -267,6 +278,22 @@ Updated as you type and when files change on disk:
 | `ambiguous-kustomization` | A directory with more than one kustomization file. |
 | `not-a-file` | A patch or other file-only field names a directory. |
 | `cycle` | Circular includes, e.g. `circular reference: . → ../b → .`. |
+
+</details>
+
+<details>
+  <summary>
+    <b>CRD schemas</b>
+  </summary>
+
+CustomResourceDefinitions (`apiextensions.k8s.io/v1` or `v1beta1`) come from the `crdPaths` setting and from every file listed under `crds:` in a kustomization of the workspace. They are read from local files only and are never fetched from a cluster or URL. In YAML documents whose `apiVersion` and `kind` match a served CRD version:
+
+| Feature | Effect |
+| --- | --- |
+| Completion | Keys from the schema at the cursor, including `metadata`, without the keys the mapping already has. Enum values and `true`/`false` after `key: `. |
+| Hover | Type, whether it is required, the description and the enum values of the key under the cursor, and the CRD file it comes from. |
+| Diagnostics | `crd-unknown-field` (warning), `crd-type` and `crd-enum` (errors). Required fields are not checked, because strategic-merge patches are partial. `$patch` and other patch directives are skipped. |
+| JSON 6902 patches | `path` completion also offers schema fields when the patch `target:` names a CRD kind. |
 
 </details>
 
