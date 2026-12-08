@@ -45,6 +45,8 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// Logged once signal handling is in place; e2e tests wait for it.
+	logger.Printf("%s %s started (pid %d)", lsp.Name, resolveVersion(), os.Getpid())
 
 	err := lsp.New(resolveVersion(), logger).Serve(ctx, stdio{})
 	if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, io.EOF) {
