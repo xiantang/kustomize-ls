@@ -45,6 +45,10 @@ const (
 	// A mapping whose `path` key is an OpenAPI schema file.
 	FieldOpenAPI Field = "openapi"
 
+	// A mapping whose `chartHome` and `configHome` keys are directories.
+	// Kustomize creates them when it pulls charts, so they may not exist yet.
+	FieldHelmGlobals Field = "helmGlobals"
+
 	// Flux kustomize.toolkit.fluxcd.io Kustomization objects (see flux.go).
 	// spec.path names a directory relative to the source root;
 	// spec.components items are relative to spec.path.
@@ -62,7 +66,7 @@ func (f Field) IsFlux() bool { return f == FieldFluxPath || f == FieldFluxCompon
 func (f Field) MustBeFile() bool {
 	switch f {
 	case FieldResources, FieldBases, FieldComponents, FieldGenerators, FieldTransformers, FieldValidators,
-		FieldFluxPath, FieldFluxComponents:
+		FieldFluxPath, FieldFluxComponents, FieldHelmGlobals:
 		return false
 	}
 	return true
@@ -72,7 +76,11 @@ func (f Field) MustBeFile() bool {
 // another kustomization, forming an edge in the kustomization graph. Flux
 // fields are not edges: Flux applies a kustomization, it doesn't include it
 // in a kustomize build.
-func (f Field) IsKustomizationEdge() bool { return !f.MustBeFile() && !f.IsFlux() }
+func (f Field) IsKustomizationEdge() bool { return !f.MustBeFile() && !f.MustBeDir() && !f.IsFlux() }
+
+// MustBeDir reports whether references in the field name a plain directory
+// (not a kustomization).
+func (f Field) MustBeDir() bool { return f == FieldHelmGlobals }
 
 // Ref is one path reference in a kustomization, e.g. an item of `resources`.
 type Ref struct {
@@ -215,6 +223,9 @@ func Parse(content []byte) (f *File, err error) {
 			}
 		case FieldOpenAPI:
 			add(field, mappingValue(val, "path"), "")
+		case FieldHelmGlobals:
+			add(field, mappingValue(val, "chartHome"), "")
+			add(field, mappingValue(val, "configHome"), "")
 		}
 	}
 	sort.SliceStable(f.Refs, func(i, j int) bool { return f.Refs[i].Start < f.Refs[j].Start })

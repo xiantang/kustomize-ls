@@ -149,6 +149,9 @@ func Resolve(kustomization string, ref kustomize.Ref, fsys resolve.FS) (string, 
 	if ref.Field.MustBeFile() {
 		return resolve.File(dir, ref.Value, fsys)
 	}
+	if ref.Field.MustBeDir() {
+		return resolve.Dir(dir, ref.Value, fsys)
+	}
 	return resolve.Resource(dir, ref.Value, fsys)
 }
 

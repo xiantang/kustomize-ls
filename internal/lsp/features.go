@@ -92,6 +92,10 @@ func (s *Server) Hover(_ context.Context, params *protocol.HoverParams) (*protoc
 			fmt.Fprintf(&b, "→ directory `%s` (Flux generates a kustomization)", rel(dir, target))
 		case errors.Is(err, resolve.ErrNoSourceRoot), errors.Is(err, resolve.ErrNotADir):
 			b.WriteString(err.Error())
+		case err == nil && ref.Field.MustBeDir():
+			fmt.Fprintf(&b, "→ directory `%s`", rel(dir, target))
+		case errors.Is(err, resolve.ErrNotFound) && ref.Field.MustBeDir():
+			b.WriteString("Directory does not exist yet; kustomize creates it when it pulls charts.")
 		case err == nil:
 			fmt.Fprintf(&b, "→ file `%s`", rel(dir, target))
 		case errors.Is(err, resolve.ErrRemote):
@@ -177,12 +181,15 @@ func (s *Server) Completion(_ context.Context, params *protocol.CompletionParams
 	}
 	ctx, ok := complete.At(content, offset)
 	if !ok {
-		return nil, nil
+		return keyCompletion(content, offset), nil
 	}
 	m := document.NewMapper(content)
 	replace := toRange(m, ctx.Start, offset)
 	items := protocol.CompletionItemSlice{}
 	for _, c := range complete.Candidates(filepath.Dir(path), path, ctx.Prefix) {
+		if ctx.Field.MustBeDir() && !c.IsDir {
+			continue
+		}
 		kind, text, sortKey := protocol.CompletionItemKindFile, c.Name, "1"+c.Name
 		if c.IsDir {
 			kind, text, sortKey = protocol.CompletionItemKindFolder, c.Name+"/", "0"+c.Name
@@ -196,4 +203,36 @@ func (s *Server) Completion(_ context.Context, params *protocol.CompletionParams
 		items = append(items, item)
 	}
 	return items, nil
+}
+
+// keyCompletion proposes path-valued keys such as "path" while typing a key
+// in a list item (e.g. "  - pa" under "patches:"). Accepting one inserts
+// "path: " and asks the client to complete again, so the files follow.
+func keyCompletion(content []byte, offset int) protocol.CompletionResult {
+	ctx, ok := complete.KeyAt(content, offset)
+	if !ok {
+		return nil
+	}
+	m := document.NewMapper(content)
+	replace := toRange(m, ctx.Start, offset)
+	items := protocol.CompletionItemSlice{}
+	for _, k := range ctx.Keys {
+		// A list value goes on the next lines: "files:\n<indent>  - ".
+		text, detail := k.Name+": ", "path to a local file"
+		if k.List {
+			text, detail = k.Name+":\n"+strings.Repeat(" ", ctx.Column+2)+"- ", "list of local files"
+		}
+		if ctx.Field.MustBeDir() {
+			detail = "local directory"
+		}
+		items = append(items, protocol.CompletionItem{
+			Label:    k.Name,
+			Kind:     protocol.CompletionItemKindProperty,
+			Detail:   protocol.NewOptional(detail),
+			SortText: protocol.NewOptional("0" + k.Name),
+			TextEdit: &protocol.TextEdit{Range: replace, NewText: text},
+			Command:  protocol.Command{Title: "Complete path", Command: "editor.action.triggerSuggest"},
+		})
+	}
+	return items
 }

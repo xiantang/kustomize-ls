@@ -93,6 +93,22 @@ func File(kustomizationDir, value string, fs FS) (string, error) {
 	return "", notFound(value)
 }
 
+// Dir resolves a reference that must name a local directory, such as
+// helmGlobals.chartHome.
+func Dir(kustomizationDir, value string, fs FS) (string, error) {
+	p, err := localPath(kustomizationDir, value)
+	if err != nil {
+		return "", err
+	}
+	switch fs.Kind(p) {
+	case document.KindDir:
+		return p, nil
+	case document.KindFile:
+		return "", ErrNotADir
+	}
+	return "", ErrNotFound
+}
+
 // LocalPath returns the cleaned absolute path a local reference names,
 // without checking that it exists. Remote references return ErrRemote.
 func LocalPath(kustomizationDir, value string) (string, error) {

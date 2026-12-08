@@ -1014,6 +1014,18 @@ func TestCompletion(t *testing.T) {
 	if got, want := complete("patches:\n  - path: de\n", 1, 12), []string{"deploy.yaml@10-12"}; !slices.Equal(got, want) {
 		t.Errorf("patch path: got %v, want %v", got, want)
 	}
+	if got, want := complete("patches:\n  - pa\n", 1, 6), []string{"path: @4-6"}; !slices.Equal(got, want) {
+		t.Errorf("patch path key: got %v, want %v", got, want)
+	}
+	if got, want := complete("configMapGenerator:\n  - name: c\n    fi\n", 2, 6), []string{"files:\n      - @4-6"}; !slices.Equal(got, want) {
+		t.Errorf("generator files key: got %q, want %q", got, want)
+	}
+	if got, want := complete("openapi:\n  pa\n", 1, 4), []string{"path: @2-4"}; !slices.Equal(got, want) {
+		t.Errorf("openapi path key: got %v, want %v", got, want)
+	}
+	if got, want := complete("helmGlobals:\n  chartHome: ../\n", 1, 16), []string{"app/@16-16", "base/@16-16"}; !slices.Equal(got, want) {
+		t.Errorf("helmGlobals dirs only: got %v, want %v", got, want)
+	}
 	if got := complete("namePrefix: d\n", 0, 13); got != nil {
 		t.Errorf("non-path field: got %v", got)
 	}
