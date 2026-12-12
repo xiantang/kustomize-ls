@@ -20,8 +20,8 @@ func (s *Server) patchCompletion(path string, content []byte, offset int) protoc
 	if !ok {
 		return nil
 	}
-	targets := s.patchTargets(path)
-	if len(targets) == 0 && !patch.LooksLikeJSONPatch(content) {
+	targets, sels := s.patchTargets(path)
+	if len(targets) == 0 && len(sels) == 0 && !patch.LooksLikeJSONPatch(content) {
 		return nil
 	}
 	m := document.NewMapper(content)
@@ -57,6 +57,7 @@ func (s *Server) patchCompletion(path string, content []byte, offset int) protoc
 				lists = append(lists, c)
 			}
 		}
+		lists = append(lists, s.crdPointerChildren(path, sels, ctx.Parent))
 		for i, c := range patch.MergeChildren(lists...) {
 			text := c.Segment
 			if !ctx.Rooted {
@@ -73,14 +74,16 @@ func sortIndex(i int) string {
 }
 
 // patchTargets returns the resource documents targeted by the patches and
-// patchesJson6902 entries that reference path.
-func (s *Server) patchTargets(path string) []*yaml.Node {
-	var out []*yaml.Node
+// patchesJson6902 entries that reference path, and their target selectors.
+func (s *Server) patchTargets(path string) (docs []*yaml.Node, sels []*kustomize.Selector) {
 	for _, r := range s.workspaceIndex().References(s.rootsFor(path), path, s.store) {
 		if r.Ref.Field != kustomize.FieldPatches && r.Ref.Field != kustomize.FieldPatchesJson6902 {
 			continue
 		}
-		out = append(out, patch.TargetDocuments(r.Kustomization, r.Ref.Target, s.store)...)
+		if r.Ref.Target != nil {
+			sels = append(sels, r.Ref.Target)
+		}
+		docs = append(docs, patch.TargetDocuments(r.Kustomization, r.Ref.Target, s.store)...)
 	}
-	return out
+	return docs, sels
 }

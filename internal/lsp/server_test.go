@@ -80,6 +80,12 @@ func (h *harness) waitDiagnostics(path string, ok func([]protocol.Diagnostic) bo
 
 func newHarness(t *testing.T, roots ...string) *harness {
 	t.Helper()
+	return newHarnessWith(t, nil, roots...)
+}
+
+// newHarnessWith is newHarness with initializationOptions.
+func newHarnessWith(t *testing.T, initOptions any, roots ...string) *harness {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	t.Cleanup(cancel)
 
@@ -102,6 +108,13 @@ func newHarness(t *testing.T, roots ...string) *harness {
 			},
 		},
 	}}
+	if initOptions != nil {
+		raw, err := json.Marshal(initOptions)
+		if err != nil {
+			t.Fatal(err)
+		}
+		params.InitializationOptions = raw
+	}
 	if len(roots) > 0 {
 		folders := make([]protocol.WorkspaceFolder, len(roots))
 		for i, r := range roots {
@@ -846,6 +859,9 @@ func TestWatchedFilesRefreshDiagnostics(t *testing.T) {
 		if len(regs) == 1 {
 			if regs[0].Method != protocol.MethodWorkspaceDidChangeWatchedFiles || !json.Valid(regs[0].RegisterOptions) {
 				t.Fatalf("registration = %+v", regs[0])
+			}
+			if !strings.Contains(string(regs[0].RegisterOptions), `"globPattern":"**/*.{yaml,yml,json}","kind":2`) {
+				t.Fatalf("missing schema change watcher: %s", regs[0].RegisterOptions)
 			}
 			break
 		}
