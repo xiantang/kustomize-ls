@@ -27,12 +27,11 @@ type Context struct {
 	Path []string
 	// Key is, for CtxValue (and KeyAt), the key whose value is typed.
 	Key string
-	// Prefix is the typed text being completed; it starts at byte offset
-	// Start and ends at the cursor.
+	// Prefix is the typed text, excluding an opening quote.
 	Prefix string
-	Start  int
-	// End is, for KeyAt, the end of the key token.
-	End int
+	// Start and End delimit the token to replace, including quotes.
+	// For a new key End is zero, so completion also inserts a colon.
+	Start, End int
 	// Present lists the keys already in the mapping (CtxKey), excluding
 	// the one being typed.
 	Present []string
@@ -123,13 +122,10 @@ func document(content []byte, offset int) (lines []line, cur int) {
 		lo--
 	}
 	if all[curAll].docSep {
-		hi = curAll - 1
+		return nil, -1
 	}
 	for hi+1 < len(all) && !all[hi+1].docSep {
 		hi++
-	}
-	if hi < lo {
-		return nil, -1
 	}
 	return all[lo : hi+1], curAll - lo
 }
@@ -252,6 +248,7 @@ func siblings(lines []line, cur, col int) []string {
 }
 
 var (
+	valueTokenRE  = regexp.MustCompile(`^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^'"#\s\[\]{},]+)`)
 	typingKeyRE   = regexp.MustCompile(`^[A-Za-z0-9_.$/-]*$`)
 	typingValueRE = regexp.MustCompile(`^['"]?([^'"#\s]*)$`)
 )
@@ -287,7 +284,11 @@ func At(content []byte, offset int) (Context, bool) {
 			return Context{}, false
 		}
 		ctx.Kind, ctx.Path, ctx.Key = CtxValue, path, l.key
-		ctx.Prefix, ctx.Start = m[1], offset-len(m[1])
+		ctx.Prefix, ctx.Start = m[1], l.start+l.valueAt
+		// Replace the rest of an existing token, including paired quotes,
+		// without consuming trailing spaces or comments.
+		token := valueTokenRE.FindString(l.text[l.valueAt:])
+		ctx.End = max(offset, ctx.Start+len(token))
 		return ctx, true
 	}
 	if l.blank && strings.TrimSpace(before) == "" && !l.docSep {
@@ -304,6 +305,9 @@ func At(content []byte, offset int) (Context, bool) {
 	ctx.Kind, ctx.Path = CtxKey, path
 	ctx.Prefix = before[l.content:]
 	ctx.Start = offset - len(ctx.Prefix)
+	if l.hasKey {
+		ctx.End = l.start + l.keyEnd
+	}
 	ctx.Present = siblings(lines, cur, l.content)
 	return ctx, true
 }

@@ -8,6 +8,7 @@
 package crd
 
 import (
+	"encoding/json"
 	"slices"
 	"sort"
 	"strings"
@@ -32,6 +33,7 @@ type Schema struct {
 	AnyKey               bool
 	Required             []string
 	Enum                 []string
+	enumString           []bool // preserve YAML scalar types for completion
 	PreserveUnknown      bool
 	IntOrString          bool
 	EmbeddedResource     bool
@@ -89,6 +91,7 @@ func decodeSchema(n *yaml.Node, depth int) *Schema {
 			for _, c := range seqItems(v) {
 				if c.Kind == yaml.ScalarNode {
 					s.Enum = append(s.Enum, c.Value)
+					s.enumString = append(s.enumString, c.ShortTag() == "!!str")
 				}
 			}
 		case "x-kubernetes-preserve-unknown-fields":
@@ -222,17 +225,36 @@ func (s *Schema) IsRequired(name string) bool {
 	return slices.Contains(s.Required, name)
 }
 
-// Values returns the values to propose for a scalar of this schema: its
-// enum, or true/false for booleans.
-func (s *Schema) Values() []string {
+// Value separates the displayed enum label from its YAML representation.
+type Value struct {
+	Label, Text string
+}
+
+// Values returns enum or boolean completions for a scalar.
+func (s *Schema) Values() []Value {
 	if s == nil {
 		return nil
 	}
 	if len(s.Enum) > 0 {
-		return s.Enum
+		out := make([]Value, len(s.Enum))
+		for i, v := range s.Enum {
+			text := v
+			if s.Type == "string" || s.enumString[i] {
+				// Keep ordinary words plain. Use JSON quoting for multiline
+				// strings so the edit fits on the current YAML line.
+				data, err := yaml.Marshal(v)
+				text = strings.TrimSuffix(string(data), "\n")
+				if err != nil || strings.Contains(text, "\n") {
+					data, _ = json.Marshal(v)
+					text = string(data)
+				}
+			}
+			out[i] = Value{Label: v, Text: text}
+		}
+		return out
 	}
 	if s.Type == "boolean" {
-		return []string{"true", "false"}
+		return []Value{{"true", "true"}, {"false", "false"}}
 	}
 	for _, a := range s.Alternatives {
 		if v := a.Values(); len(v) > 0 {
@@ -286,6 +308,8 @@ func withObjectMeta(root *Schema) *Schema {
 		root = &Schema{Type: "object"}
 	}
 	cp := *root
+	// Implied metadata must not close an otherwise unrestricted schema.
+	cp.PreserveUnknown = root.open()
 	cp.Properties = make(map[string]*Schema, len(root.Properties)+3)
 	for k, v := range root.Properties {
 		cp.Properties[k] = v

@@ -187,3 +187,104 @@ func TestParseCRDPaths(t *testing.T) {
 		}
 	}
 }
+
+func TestCRDEdits(t *testing.T) {
+	dir := t.TempDir()
+	src, err := os.ReadFile(fixture(t, "crd/crds/widget.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema := strings.Replace(string(src), "[red, blue]", `["true", "123", "null", blue]`, 1)
+	if err := os.WriteFile(filepath.Join(dir, "schema.yaml"), []byte(schema), 0644); err != nil {
+		t.Fatal(err)
+	}
+	h := newHarnessWith(t, map[string]any{"crdPaths": []string{"schema.yaml"}}, dir)
+	path := filepath.Join(dir, "widget.yaml")
+	const header = "apiVersion: example.com/v1\nkind: Widget\nspec:\n"
+	for _, line := range []string{"  col: red", "  colour: red"} {
+		got := h.completeAt(path, header+line, 3, 5)
+		want := fmt.Sprintf("color@2-%d", strings.IndexByte(line, ':'))
+		if !slices.Contains(got, want) {
+			t.Errorf("%q: got %v, missing %q", line, got, want)
+		}
+	}
+	for _, tc := range []struct {
+		line        string
+		cursor, end uint32
+	}{
+		{"  color: ", 9, 9},
+		{`  color: "t"`, 11, 12},
+		{"  color: 't", 11, 11},
+		{`  color: "true" # keep`, 11, 15},
+		{"  color: blue # keep", 10, 13},
+	} {
+		got := h.completeAt(path, header+tc.line, 3, tc.cursor)
+		var want []string
+		for _, value := range []string{`"true"`, `"123"`, `"null"`, "blue"} {
+			want = append(want, fmt.Sprintf("%s@9-%d", value, tc.end))
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%q: got %v, want %v", tc.line, got, want)
+		}
+	}
+}
+
+func TestCRDExternalEdit(t *testing.T) {
+	dir := t.TempDir()
+	src, err := os.ReadFile(fixture(t, "crd/crds/widget.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema := filepath.Join(dir, "schema.yaml")
+	if err := os.WriteFile(schema, src, 0644); err != nil {
+		t.Fatal(err)
+	}
+	h := newHarnessWith(t, map[string]any{"crdPaths": []string{"schema.yaml"}}, dir)
+	path := filepath.Join(dir, "widget.yaml")
+	h.open(path, 1, "apiVersion: example.com/v1\nkind: Widget\nspec: {color: green}\n")
+	h.waitDiagnostics(path, func(d []protocol.Diagnostic) bool { return len(d) == 1 })
+	if err := os.WriteFile(schema, []byte(strings.Replace(string(src), "[red, blue]", "[red, blue, green]", 1)), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.server.DidChangeWatchedFiles(h.ctx, &protocol.DidChangeWatchedFilesParams{
+		Changes: []protocol.FileEvent{{URI: fileURI(schema), Type: protocol.FileChangeTypeChanged}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h.waitDiagnostics(path, func(d []protocol.Diagnostic) bool { return len(d) == 0 })
+}
+
+// BenchmarkCRDDiagnostics measures one diagnostics pass across open resources
+// in a workspace with 200 kustomizations sharing a CRD.
+func BenchmarkCRDDiagnostics(b *testing.B) {
+	dir := b.TempDir()
+	src, err := os.ReadFile("../../testdata/fixtures/crd/crds/widget.yaml")
+	if err != nil {
+		b.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "widget.yaml"), src, 0644); err != nil {
+		b.Fatal(err)
+	}
+	for i := range 200 {
+		base := filepath.Join(dir, fmt.Sprint(i))
+		if err := os.Mkdir(base, 0755); err != nil {
+			b.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(base, "kustomization.yaml"), []byte("crds: [../widget.yaml]\n"), 0644); err != nil {
+			b.Fatal(err)
+		}
+	}
+	s := New("bench", nil)
+	s.roots = []string{dir}
+	for i := range 20 {
+		s.store.Open(filepath.Join(dir, fmt.Sprintf("res%d.yaml", i)), 1, []byte("apiVersion: example.com/v1\nkind: Widget\nspec: {size: 3}\n"))
+	}
+	client := &recordingClient{diags: map[string][]protocol.Diagnostic{}, count: map[string]int{}}
+	published := map[string]string{}
+	for b.Loop() {
+		s.publishDiagnostics(b.Context(), client, published)
+	}
+	if len(published) != 20 {
+		b.Fatal(len(published))
+	}
+}

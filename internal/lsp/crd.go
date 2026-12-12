@@ -75,12 +75,20 @@ func (b storeBuffers) IsOpen(path string) bool {
 	return ok
 }
 
+// A diagnostics pass shares one registry across buffers with the same roots.
+// Interactive requests pass nil so edits are visible on the next request.
+type crdRegistries map[string]*crd.Registry
+
 // crdRegistry returns the CRDs that apply to a query about path: the files
 // matched by crdPaths (relative patterns are interpreted against each
 // workspace root) and every file listed under `crds:` in a kustomization of
 // the workspace. Earlier files win when two define the same type.
-func (s *Server) crdRegistry(path string) *crd.Registry {
+func (s *Server) crdRegistry(path string, batch crdRegistries) *crd.Registry {
 	roots := s.rootsFor(path)
+	key := strings.Join(roots, "\x00")
+	if reg := batch[key]; reg != nil {
+		return reg
+	}
 	var files []string
 	for _, r := range roots {
 		files = append(files, s.expandCRDPaths(r)...)
@@ -107,7 +115,11 @@ func (s *Server) crdRegistry(path string) *crd.Registry {
 		seen[f] = true
 		return dup
 	})
-	return s.crdCache.Registry(files, storeBuffers{s.store})
+	reg := s.crdCache.Registry(files, storeBuffers{s.store})
+	if batch != nil {
+		batch[key] = reg
+	}
+	return reg
 }
 
 // expandCRDPaths expands crdPaths against root. Results are cached only
@@ -135,11 +147,11 @@ func (s *Server) expandCRDPaths(root string) []string {
 }
 
 // crdDefinition finds the definition of the resource at the context.
-func crdDefinition(reg *crd.Registry, ctx crd.Context) *crd.Definition {
-	if ctx.APIVersion == "" || ctx.ResourceKind == "" {
+func (s *Server) crdDefinition(path string, ctx crd.Context) *crd.Definition {
+	if ctx.ResourceKind == "" || !strings.Contains(ctx.APIVersion, "/") {
 		return nil
 	}
-	return reg.Lookup(ctx.APIVersion, ctx.ResourceKind)
+	return s.crdRegistry(path, nil).Lookup(ctx.APIVersion, ctx.ResourceKind)
 }
 
 // crdCompletion completes keys and enum values in a custom resource (or a
@@ -149,12 +161,12 @@ func (s *Server) crdCompletion(path string, content []byte, offset int) protocol
 	if !ok {
 		return nil
 	}
-	def := crdDefinition(s.crdRegistry(path), ctx)
+	def := s.crdDefinition(path, ctx)
 	if def == nil {
 		return nil
 	}
 	m := document.NewMapper(content)
-	replace := toRange(m, ctx.Start, offset)
+	replace := toRange(m, ctx.Start, max(ctx.End, offset))
 	items := protocol.CompletionItemSlice{}
 	switch ctx.Kind {
 	case crd.CtxKey:
@@ -169,6 +181,9 @@ func (s *Server) crdCompletion(path string, content []byte, offset int) protocol
 			text := k.Name + ": "
 			if t := k.Schema.Type; t == "object" || t == "array" {
 				text = k.Name + ":"
+			}
+			if ctx.End != 0 {
+				text = k.Name
 			}
 			detail := k.Schema.TypeName()
 			if obj.IsRequired(k.Name) {
@@ -193,10 +208,10 @@ func (s *Server) crdCompletion(path string, content []byte, offset int) protocol
 		}
 		for i, v := range field.Values() {
 			items = append(items, protocol.CompletionItem{
-				Label:    v,
+				Label:    v.Label,
 				Kind:     protocol.CompletionItemKindEnumMember,
 				SortText: protocol.NewOptional(sortIndex(i)),
-				TextEdit: &protocol.TextEdit{Range: replace, NewText: v},
+				TextEdit: &protocol.TextEdit{Range: replace, NewText: v.Text},
 			})
 		}
 	}
@@ -212,7 +227,7 @@ func (s *Server) crdHover(path string, content []byte, offset int) *protocol.Hov
 	if !ok {
 		return nil
 	}
-	def := crdDefinition(s.crdRegistry(path), ctx)
+	def := s.crdDefinition(path, ctx)
 	if def == nil {
 		return nil
 	}
@@ -244,11 +259,11 @@ func (s *Server) crdHover(path string, content []byte, offset int) *protocol.Hov
 
 // crdDiagnostics validates custom resources in a YAML file. ok is false
 // when no document of the file has a known CRD.
-func (s *Server) crdDiagnostics(path string, content []byte) ([]check.Diagnostic, bool) {
+func (s *Server) crdDiagnostics(path string, content []byte, batch crdRegistries) ([]check.Diagnostic, bool) {
 	if !kustomize.IsYAML(path) {
 		return nil, false
 	}
-	issues, matched := crd.Validate(content, s.crdRegistry(path))
+	issues, matched := crd.Validate(content, s.crdRegistry(path, batch))
 	if !matched {
 		return nil, false
 	}
@@ -269,7 +284,7 @@ func (s *Server) crdPointerChildren(path string, sels []*kustomize.Selector, par
 	if len(sels) == 0 {
 		return nil
 	}
-	reg := s.crdRegistry(path)
+	reg := s.crdRegistry(path, nil)
 	var segs []string
 	if parent != "" {
 		for seg := range strings.SplitSeq(strings.TrimPrefix(parent, "/"), "/") {

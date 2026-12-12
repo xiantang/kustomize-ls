@@ -74,6 +74,34 @@ if not vim.deep_equal(got, { 'red', 'blue' }) then
   fail('enum completion: ' .. vim.inspect(got))
 end
 
+-- Apply the actual edit inside a misspelled key. Its value must survive.
+vim.api.nvim_buf_set_lines(0, line + 1, -1, false, { '  colour: blue', '---', 'kind: ConfigMap' })
+-- Wait for the server to see the typo before requesting a replacement.
+if not vim.wait(10000, function()
+  for _, d in ipairs(vim.diagnostic.get(0)) do
+    if d.lnum == line + 1 and d.code == 'crd-unknown-field' then
+      return true
+    end
+  end
+end, 50) then
+  fail('missing diagnostic for colour')
+end
+local result = request('textDocument/completion', line + 1, 5)
+for _, item in ipairs(result.items or result) do
+  if item.label == 'color' then
+    vim.lsp.util.apply_text_edits({ item.textEdit }, vim.api.nvim_get_current_buf(), 'utf-16')
+    break
+  end
+end
+if vim.api.nvim_buf_get_lines(0, line + 1, line + 2, false)[1] ~= '  color: blue' then
+  fail('key completion did not preserve the value')
+end
+
+-- Both requests on a document boundary must leave the server responsive.
+local separator = find_line('---')
+request('textDocument/hover', separator, 1)
+request('textDocument/completion', separator, 1)
+
 -- Validation diagnostics as the buffer changes.
 vim.api.nvim_buf_set_lines(0, line, line + 2, false, { '  size: three', '  colour: red' })
 local function codes()

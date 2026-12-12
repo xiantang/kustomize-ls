@@ -164,10 +164,11 @@ func (s *Server) Initialize(_ context.Context, params *protocol.InitializeParams
 
 // watchRegistration asks the client to report files created or deleted
 // anywhere (a reference may start or stop resolving) and changes to
-// kustomization files (includes, and so cycles, may change).
+// kustomizations and potential CRD schema files.
 const watchRegistration = `{"watchers":[` +
 	`{"globPattern":"**/*","kind":5},` +
-	`{"globPattern":"**/{kustomization.yaml,kustomization.yml,Kustomization}","kind":7}]}`
+	`{"globPattern":"**/*.{yaml,yml,json}","kind":2},` +
+	`{"globPattern":"**/Kustomization","kind":2}]}`
 
 // Initialized registers file watching when the client supports it.
 func (s *Server) Initialized(ctx context.Context, _ *protocol.InitializedParams) error {
@@ -196,9 +197,14 @@ func (s *Server) Initialized(ctx context.Context, _ *protocol.InitializedParams)
 
 // DidChangeWatchedFiles drops cached directory scans and re-checks
 // diagnostics after files change on disk.
-func (s *Server) DidChangeWatchedFiles(context.Context, *protocol.DidChangeWatchedFilesParams) error {
-	s.workspaceIndex().InvalidateFiles()
-	s.invalidateCRDFiles()
+func (s *Server) DidChangeWatchedFiles(_ context.Context, params *protocol.DidChangeWatchedFilesParams) error {
+	for _, event := range params.Changes {
+		if event.Type != protocol.FileChangeTypeChanged {
+			s.workspaceIndex().InvalidateFiles()
+			s.invalidateCRDFiles()
+			break
+		}
+	}
 	s.scheduleDiagnostics()
 	return nil
 }

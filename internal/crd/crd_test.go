@@ -117,7 +117,7 @@ func TestAt(t *testing.T) {
 			if ctx.Kind != tt.kind || !reflect.DeepEqual(ctx.Path, tt.path) || ctx.Key != tt.key || ctx.Prefix != tt.prefix {
 				t.Fatalf("got kind=%d path=%q key=%q prefix=%q", ctx.Kind, ctx.Path, ctx.Key, ctx.Prefix)
 			}
-			if string(content[ctx.Start:off]) != tt.prefix {
+			if strings.TrimPrefix(string(content[ctx.Start:off]), `"`) != tt.prefix {
 				t.Fatalf("Start..cursor = %q", content[ctx.Start:off])
 			}
 			if tt.present != nil && !reflect.DeepEqual(ctx.Present, tt.present) {
@@ -240,6 +240,33 @@ func TestExpand(t *testing.T) {
 	for _, tt := range tests {
 		if got := rel(Expand(dir, tt.patterns)); !slices.Equal(got, tt.want) {
 			t.Errorf("%q: got %q, want %q", tt.patterns, got, tt.want)
+		}
+	}
+}
+
+func TestDocumentSeparator(t *testing.T) {
+	for _, sep := range []string{"---", "--- # next", "..."} {
+		doc := []byte("kind: Widget\n" + sep + "\nkind: Gadget\n")
+		for _, query := range []func([]byte, int) (Context, bool){At, KeyAt} {
+			if _, ok := query(doc, len("kind: Widget\n-")); ok {
+				t.Errorf("unexpected context on %q", sep)
+			}
+		}
+	}
+}
+
+func TestSchemalessCRD(t *testing.T) {
+	for _, schema := range []string{"", "  validation: {openAPIV3Schema: {type: object}}\n"} {
+		reg := NewRegistry(Parse("old.yaml", []byte(`apiVersion: apiextensions.k8s.io/v1beta1
+kind: CustomResourceDefinition
+spec:
+  group: example.com
+  version: v1
+  names: {kind: Widget}
+`+schema)))
+		doc := []byte("apiVersion: example.com/v1\nkind: Widget\nspec: {size: 1}\nstatus: {}\n")
+		if issues, matched := Validate(doc, reg); !matched || len(issues) != 0 {
+			t.Fatalf("schema %q: matched=%v issues=%v", schema, matched, issues)
 		}
 	}
 }

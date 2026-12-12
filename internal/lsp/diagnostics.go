@@ -46,6 +46,7 @@ func (s *Server) diagnosticsLoop(ctx context.Context, client protocol.Client, do
 }
 
 func (s *Server) publishDiagnostics(ctx context.Context, client protocol.Client, published map[string]string) {
+	registries := make(crdRegistries)
 	open := make(map[string]bool)
 	for _, path := range s.store.Paths() {
 
@@ -62,7 +63,7 @@ func (s *Server) publishDiagnostics(ctx context.Context, client protocol.Client,
 			if kustomize.IsFluxFile(path, doc.Content) {
 				issues, checked = check.Flux(path, doc.Content, s.store), true
 			}
-			if crdIssues, ok := s.crdDiagnostics(path, doc.Content); ok {
+			if crdIssues, ok := s.crdDiagnostics(path, doc.Content, registries); ok {
 				issues, checked = append(issues, crdIssues...), true
 			}
 			if !checked {

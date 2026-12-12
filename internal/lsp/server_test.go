@@ -858,6 +858,9 @@ func TestWatchedFilesRefreshDiagnostics(t *testing.T) {
 			if regs[0].Method != protocol.MethodWorkspaceDidChangeWatchedFiles || !json.Valid(regs[0].RegisterOptions) {
 				t.Fatalf("registration = %+v", regs[0])
 			}
+			if !strings.Contains(string(regs[0].RegisterOptions), `"globPattern":"**/*.{yaml,yml,json}","kind":2`) {
+				t.Fatalf("missing schema change watcher: %s", regs[0].RegisterOptions)
+			}
 			break
 		}
 		if time.Now().After(deadline) {
