@@ -186,13 +186,13 @@ func TestTargetDocuments(t *testing.T) {
 		}
 		return out
 	}
-	if got := names(TargetDocuments(k, &kustomize.Selector{Kind: "Deployment"}, store)); !slices.Equal(sorted(got), []string{"other", "web"}) {
+	if got := names(TargetDocuments(t.Context(), k, &kustomize.Selector{Kind: "Deployment"}, store)); !slices.Equal(sorted(got), []string{"other", "web"}) {
 		t.Errorf("deployments = %v", got)
 	}
-	if got := names(TargetDocuments(k, &kustomize.Selector{Kind: "Service", Name: "web"}, store)); !slices.Equal(got, []string{"web"}) {
+	if got := names(TargetDocuments(t.Context(), k, &kustomize.Selector{Kind: "Service", Name: "web"}, store)); !slices.Equal(got, []string{"web"}) {
 		t.Errorf("service = %v", got)
 	}
-	if got := TargetDocuments(k, nil, store); got != nil {
+	if got := TargetDocuments(t.Context(), k, nil, store); got != nil {
 		t.Errorf("nil selector = %v", got)
 	}
 }

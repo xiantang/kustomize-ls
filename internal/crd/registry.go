@@ -2,6 +2,7 @@ package crd
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"strings"
@@ -32,8 +33,12 @@ type Definition struct {
 // Parse returns the definitions of every CustomResourceDefinition document
 // in content (apiextensions.k8s.io v1 or v1beta1). Other documents and
 // malformed YAML are ignored; Parse never panics.
-func Parse(path string, content []byte) (defs []*Definition) {
-	if !bytes.Contains(content, []byte("CustomResourceDefinition")) {
+func Parse(path string, content []byte) []*Definition {
+	return parse(context.Background(), path, content)
+}
+
+func parse(ctx context.Context, path string, content []byte) (defs []*Definition) {
+	if ctx.Err() != nil || !bytes.Contains(content, []byte("CustomResourceDefinition")) {
 		return nil
 	}
 	defer func() {
@@ -42,7 +47,7 @@ func Parse(path string, content []byte) (defs []*Definition) {
 		}
 	}()
 	dec := yaml.NewDecoder(bytes.NewReader(content))
-	for {
+	for ctx.Err() == nil {
 		var doc yaml.Node
 		err := dec.Decode(&doc)
 		if errors.Is(err, io.EOF) || err != nil {
@@ -52,11 +57,12 @@ func Parse(path string, content []byte) (defs []*Definition) {
 		if root.Kind == yaml.DocumentNode && len(root.Content) > 0 {
 			root = root.Content[0]
 		}
-		defs = append(defs, parseCRD(path, root)...)
+		defs = append(defs, parseCRD(ctx, path, root)...)
 	}
+	return nil
 }
 
-func parseCRD(path string, root *yaml.Node) []*Definition {
+func parseCRD(ctx context.Context, path string, root *yaml.Node) []*Definition {
 	if scalar(mappingValue(root, "kind")) != "CustomResourceDefinition" ||
 		!strings.HasPrefix(scalar(mappingValue(root, "apiVersion")), "apiextensions.k8s.io/") {
 		return nil
@@ -72,7 +78,7 @@ func parseCRD(path string, root *yaml.Node) []*Definition {
 
 	var out []*Definition
 	add := func(version string, schemaNode *yaml.Node, storage bool) {
-		if version == "" {
+		if ctx.Err() != nil || version == "" {
 			return
 		}
 		if schemaNode == nil {

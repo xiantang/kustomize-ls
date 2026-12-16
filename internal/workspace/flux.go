@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"context"
 	"os"
 	"path"
 	"path/filepath"
@@ -175,7 +176,7 @@ func commonDirs(a, b string) int {
 
 func (ix *artifactIndex) scan(root string, old *rootArtifacts) *rootArtifacts {
 	ra := &rootArtifacts{scanned: time.Now(), files: make(map[string]artifactFile)}
-	for _, p := range walk(root) {
+	for _, p := range walk(context.Background(), root) {
 		if !kustomize.IsYAML(p) || kustomize.IsKustomizationFile(p) {
 			continue
 		}

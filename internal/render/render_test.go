@@ -1,6 +1,7 @@
 package render
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -31,7 +32,7 @@ func fixture(t *testing.T, rel string) string {
 }
 
 func TestBuildOverlay(t *testing.T) {
-	out, err := Build(fixture(t, "basic/overlays/dev"), document.NewStore())
+	out, err := Build(t.Context(), fixture(t, "basic/overlays/dev"), document.NewStore())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +45,7 @@ func TestBuildOverlay(t *testing.T) {
 }
 
 func TestBuildAcceptsKustomizationFilePath(t *testing.T) {
-	if _, err := Build(fixture(t, "basic/overlays/prod/kustomization.yaml"), document.NewStore()); err != nil {
+	if _, err := Build(t.Context(), fixture(t, "basic/overlays/prod/kustomization.yaml"), document.NewStore()); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -53,7 +54,7 @@ func TestBuildUsesUnsavedBuffers(t *testing.T) {
 	store := document.NewStore()
 	k := fixture(t, "basic/overlays/prod/kustomization.yaml")
 	store.Open(k, 1, []byte("resources: [../../base]\nnamePrefix: unsaved-\n"))
-	out, err := Build(filepath.Dir(k), store)
+	out, err := Build(t.Context(), filepath.Dir(k), store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +126,7 @@ func TestBuildRefusals(t *testing.T) {
 			if _, ok := c.files["app/kustomization.yaml"]; ok {
 				target = filepath.Join(dir, "app")
 			}
-			out, err := Build(target, document.NewStore())
+			out, err := Build(t.Context(), target, document.NewStore())
 			if err == nil {
 				t.Fatalf("expected an error, got output:\n%s", out)
 			}
@@ -134,6 +135,50 @@ func TestBuildRefusals(t *testing.T) {
 			}
 			if c.want != "" && !strings.Contains(strings.ToLower(err.Error()), c.want) {
 				t.Errorf("err = %v, want it to mention %q", err, c.want)
+			}
+		})
+	}
+}
+
+// Cancel at a predictable file boundary without relying on goroutine timing.
+type cancelOnRead struct {
+	*document.Store
+	cancel    context.CancelFunc
+	at, reads int
+}
+
+func (s *cancelOnRead) ReadFile(path string) ([]byte, error) {
+	s.reads++
+	if s.reads == s.at {
+		s.cancel()
+	}
+	return s.Store.ReadFile(path)
+}
+
+func TestBuildCancellation(t *testing.T) {
+	root := t.TempDir()
+	write(t, filepath.Join(root, "kustomization.yaml"), "resources: [one.yaml, two.yaml]\n")
+	for _, name := range []string{"one", "two"} {
+		write(t, filepath.Join(root, name+".yaml"), "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: "+name+"\n")
+	}
+	for _, tc := range []struct {
+		name string
+		at   int
+	}{
+		{"before build", 0},
+		{"preflight", 1},
+		{"krusty resource load", 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			fs := &cancelOnRead{Store: document.NewStore(), cancel: cancel, at: tc.at}
+			if tc.at == 0 {
+				cancel()
+			}
+			out, err := Build(ctx, root, fs)
+			if !errors.Is(err, context.Canceled) || out != nil || fs.reads != tc.at {
+				t.Fatalf("got output %q, err %v, reads %d; want cancellation after %d reads", out, err, fs.reads, tc.at)
 			}
 		})
 	}

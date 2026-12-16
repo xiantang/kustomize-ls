@@ -9,6 +9,7 @@ package patch
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -230,7 +231,7 @@ const maxTargetFiles = 1_000
 
 // TargetDocuments returns the resource documents, reachable from the
 // kustomization through resources/bases/components, that sel matches.
-func TargetDocuments(kustomization string, sel *kustomize.Selector, fsys workspace.FS) []*yaml.Node {
+func TargetDocuments(ctx context.Context, kustomization string, sel *kustomize.Selector, fsys workspace.FS) []*yaml.Node {
 	if sel == nil {
 		return nil
 	}
@@ -238,6 +239,9 @@ func TargetDocuments(kustomization string, sel *kustomize.Selector, fsys workspa
 	queue := []string{kustomization}
 	seen := map[string]bool{}
 	for len(queue) > 0 && len(seen) < maxTargetFiles {
+		if ctx.Err() != nil {
+			return nil
+		}
 		k := queue[0]
 		queue = queue[1:]
 		if seen[k] {
@@ -253,6 +257,9 @@ func TargetDocuments(kustomization string, sel *kustomize.Selector, fsys workspa
 			continue
 		}
 		for _, r := range f.Refs {
+			if ctx.Err() != nil {
+				return nil
+			}
 			if !r.Field.IsKustomizationEdge() || r.Field == kustomize.FieldGenerators || r.Field == kustomize.FieldTransformers || r.Field == kustomize.FieldValidators {
 				continue
 			}

@@ -107,10 +107,15 @@ func start(t *testing.T, args ...string) *proc {
 // waitExit fails the test unless the process exits successfully in time.
 func (p *proc) waitExit(why string) {
 	p.t.Helper()
+	p.waitStatus(why, 0)
+}
+
+func (p *proc) waitStatus(why string, want int) {
+	p.t.Helper()
 	select {
 	case err := <-p.exited:
-		if err != nil {
-			p.t.Fatalf("%s: process exited with %v, want status 0", why, err)
+		if p.cmd.ProcessState == nil || p.cmd.ProcessState.ExitCode() != want {
+			p.t.Fatalf("%s: process exited with %v, want status %d", why, err, want)
 		}
 	case <-time.After(exitTimeout):
 		p.t.Fatalf("%s: process still running after %v", why, exitTimeout)
@@ -290,5 +295,44 @@ func TestVersionFlag(t *testing.T) {
 func TestEarlyExit(t *testing.T) {
 	p := start(t)
 	p.send(map[string]any{"method": "exit"})
-	p.waitExit("early exit")
+	p.waitStatus("early exit", 1)
+}
+
+func TestExitWithoutShutdown(t *testing.T) {
+	p := start(t)
+	p.initialize()
+	p.send(map[string]any{"method": "exit"})
+	p.waitStatus("exit without shutdown", 1)
+}
+
+func TestRequestLifecycle(t *testing.T) {
+	p := start(t)
+	reject := func(id int, method string, code int) {
+		t.Helper()
+		p.send(map[string]any{"method": method, "id": id, "params": map[string]any{}})
+		res := p.recv(id)
+		if e, ok := res["error"].(map[string]any); !ok || e["code"] != float64(code) {
+			t.Fatalf("%s: got %v, want error %d", method, res, code)
+		}
+	}
+	reject(2, "textDocument/hover", -32002)
+	reject(3, "shutdown", -32002)
+	// Notifications and malformed requests cannot advance the handshake.
+	p.send(map[string]any{"method": "initialize", "params": map[string]any{}})
+	p.send(map[string]any{"id": 8, "method": "initialize", "params": false})
+	if res := p.recv(8); res["error"] == nil {
+		t.Fatalf("malformed initialize: %v", res)
+	}
+	reject(9, "textDocument/hover", -32002)
+	p.initialize()
+	p.send(map[string]any{"method": "shutdown"})
+	reject(4, "initialize", -32600)
+	p.send(map[string]any{"id": 5, "method": "shutdown"})
+	if res := p.recv(5); res["error"] != nil {
+		t.Fatalf("shutdown: %v", res)
+	}
+	reject(6, "textDocument/hover", -32600)
+	reject(7, "shutdown", -32600)
+	p.send(map[string]any{"method": "exit"})
+	p.waitExit("exit after rejected requests")
 }

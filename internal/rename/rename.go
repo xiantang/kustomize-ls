@@ -7,6 +7,7 @@
 package rename
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -82,7 +83,7 @@ func source(kustomization string, ref kustomize.Ref) (string, error) {
 // relative to the kustomization (like any entry). Every kustomization under
 // roots whose entries point at, or into, the moved path is updated, as are
 // the moved kustomizations' own entries pointing outside it.
-func New(kustomization string, ref kustomize.Ref, newValue string, roots []string, fsys workspace.FS, ix *workspace.Index) (Plan, error) {
+func New(ctx context.Context, kustomization string, ref kustomize.Ref, newValue string, roots []string, fsys workspace.FS, ix *workspace.Index) (Plan, error) {
 	from, err := source(kustomization, ref)
 	if err != nil {
 		return Plan{}, err
@@ -105,26 +106,26 @@ func New(kustomization string, ref kustomize.Ref, newValue string, roots []strin
 	if workspace.Within(workspace.Canonical(to), workspace.Canonical(from)) {
 		return Plan{}, errors.New("can't move a directory into itself")
 	}
-	files := ix.SourceFiles(roots, fsys)
+	files := ix.SourceFiles(ctx, roots, fsys)
 	if !slices.Contains(files, kustomization) {
 		files = append(files, kustomization)
 	}
 	moves := destinations{workspace.Canonical(from): workspace.Canonical(to)}
-	plan := Plan{From: from, To: to, Files: moves.edits(files, fsys, ix)}
+	plan := Plan{From: from, To: to, Files: moves.edits(ctx, files, fsys, ix)}
 	if ref.Field.IsFlux() {
 		base, _ := workspace.BaseDir(kustomization, ref)
 		if _, ok := workspace.FluxValue(kustomization, ref, to, base); !ok {
 			return Plan{}, fmt.Errorf("%q can't be expressed through %s %q", newValue, ref.Source.Kind, ref.Source.Name)
 		}
 	}
-	return plan, nil
+	return plan, ctx.Err()
 }
 
 // Move plans the entry updates for moving the file or directory from to to
 // by other means (e.g. a file explorer), without validating the move
 // itself: the caller performs it.
 func Move(from, to string, roots []string, fsys workspace.FS, ix *workspace.Index) Plan {
-	edits := MoveBatch([]Relocation{{From: from, To: to}}, roots, fsys, ix)
+	edits := MoveBatch(context.Background(), []Relocation{{From: from, To: to}}, roots, fsys, ix)
 	return Plan{From: from, To: to, Files: edits}
 }
 
@@ -135,7 +136,7 @@ type Relocation struct {
 
 // MoveBatch rewrites each reference once using the final paths of both
 // the referring file and its target. Edits address the original files.
-func MoveBatch(batch []Relocation, roots []string, fsys workspace.FS, ix *workspace.Index) []FileEdits {
+func MoveBatch(ctx context.Context, batch []Relocation, roots []string, fsys workspace.FS, ix *workspace.Index) []FileEdits {
 	moves := make(destinations, len(batch))
 	for _, m := range batch {
 		from, to := workspace.Canonical(m.From), workspace.Canonical(m.To)
@@ -146,7 +147,7 @@ func MoveBatch(batch []Relocation, roots []string, fsys workspace.FS, ix *worksp
 	if len(moves) == 0 {
 		return nil
 	}
-	return moves.edits(ix.SourceFiles(roots, fsys), fsys, ix)
+	return moves.edits(ctx, ix.SourceFiles(ctx, roots, fsys), fsys, ix)
 }
 
 type destinations map[string]string
@@ -167,9 +168,12 @@ func (moves destinations) moved(p string) (string, bool) {
 	}
 }
 
-func (moves destinations) edits(files []string, fsys workspace.FS, ix *workspace.Index) []FileEdits {
+func (moves destinations) edits(ctx context.Context, files []string, fsys workspace.FS, ix *workspace.Index) []FileEdits {
 	var result []FileEdits
 	for _, k := range files {
+		if ctx.Err() != nil {
+			return nil
+		}
 		content, f, err := ix.Load(k, fsys)
 		if err != nil || f == nil {
 			continue
@@ -177,6 +181,9 @@ func (moves destinations) edits(files []string, fsys workspace.FS, ix *workspace
 		newK, kMoved := moves.moved(workspace.Canonical(k))
 		var edits []Edit
 		for _, r := range f.Refs {
+			if ctx.Err() != nil {
+				return nil
+			}
 			p, err := workspace.EntryPath(k, r, r.Value)
 			if err != nil {
 				continue

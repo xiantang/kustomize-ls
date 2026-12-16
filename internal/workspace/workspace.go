@@ -7,6 +7,7 @@
 package workspace
 
 import (
+	"context"
 	"io/fs"
 	"os"
 	"path"
@@ -48,14 +49,18 @@ func KustomizationFiles(roots []string, fsys FS) []string {
 
 // KustomizationFiles is the cached form of the package-level function.
 func (ix *Index) KustomizationFiles(roots []string, fsys FS) []string {
-	return ix.sources(roots, fsys, false)
+	return ix.KustomizationFilesContext(context.Background(), roots, fsys)
 }
 
-func (ix *Index) SourceFiles(roots []string, fsys FS) []string {
-	return ix.sources(roots, fsys, true)
+func (ix *Index) KustomizationFilesContext(ctx context.Context, roots []string, fsys FS) []string {
+	return ix.sources(ctx, roots, fsys, false)
 }
 
-func (ix *Index) sources(roots []string, fsys FS, flux bool) []string {
+func (ix *Index) SourceFiles(ctx context.Context, roots []string, fsys FS) []string {
+	return ix.sources(ctx, roots, fsys, true)
+}
+
+func (ix *Index) sources(ctx context.Context, roots []string, fsys FS, flux bool) []string {
 	seen := make(map[string]bool)
 	var out []string
 	add := func(p string) {
@@ -75,11 +80,17 @@ func (ix *Index) sources(roots []string, fsys FS, flux bool) []string {
 		}
 	}
 	for _, root := range roots {
-		for _, p := range ix.scan(root) {
+		for _, p := range ix.scan(ctx, root) {
+			if ctx.Err() != nil {
+				return nil
+			}
 			add(p)
 		}
 	}
 	for _, p := range fsys.Paths() {
+		if ctx.Err() != nil {
+			return nil
+		}
 		add(p)
 	}
 	sort.Strings(out)
@@ -87,10 +98,13 @@ func (ix *Index) sources(roots []string, fsys FS, flux bool) []string {
 }
 
 // walk lists the kustomization files under root, bounded by maxEntries.
-func walk(root string) []string {
+func walk(ctx context.Context, root string) []string {
 	var out []string
 	entries := 0
 	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if ctx.Err() != nil {
+			return fs.SkipAll
+		}
 		if err != nil {
 			if d != nil && d.IsDir() {
 				return fs.SkipDir
@@ -165,14 +179,24 @@ func References(roots []string, target string, fsys FS) []Reference {
 
 // References is the cached form of the package-level function.
 func (ix *Index) References(roots []string, target string, fsys FS) []Reference {
+	return ix.ReferencesContext(context.Background(), roots, target, fsys)
+}
+
+func (ix *Index) ReferencesContext(ctx context.Context, roots []string, target string, fsys FS) []Reference {
 	want := Canonical(target)
 	var out []Reference
-	for _, k := range ix.SourceFiles(roots, fsys) {
+	for _, k := range ix.SourceFiles(ctx, roots, fsys) {
+		if ctx.Err() != nil {
+			return nil
+		}
 		content, f, err := ix.load(k, fsys)
 		if err != nil || f == nil {
 			continue
 		}
 		for _, r := range f.Refs {
+			if ctx.Err() != nil {
+				return nil
+			}
 			got, err := Resolve(k, r, fsys)
 			if err == nil && (Canonical(got) == want || r.Field == kustomize.FieldFluxPath && fsys.Kind(got) == document.KindDir && within(want, Canonical(got))) {
 				out = append(out, Reference{Kustomization: k, Content: content, Ref: r})

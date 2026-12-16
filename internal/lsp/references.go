@@ -20,18 +20,18 @@ import (
 // overlays use this base?". In any other file (e.g. deployment.yaml), the
 // target is that file: "which kustomizations include it?". An empty result
 // is returned as an empty list, never an error.
-func (s *Server) References(_ context.Context, params *protocol.ReferenceParams) ([]protocol.Location, error) {
+func (s *Server) References(ctx context.Context, params *protocol.ReferenceParams) ([]protocol.Location, error) {
 	path, err := uri.ToPath(string(params.TextDocument.URI))
 	if err != nil {
 		return nil, nil
 	}
 	target := path
 	if !kustomize.IsKustomizationFile(path) && !kustomize.IsYAML(path) {
-		return s.locations(s.workspaceIndex().References(s.rootsFor(path), target, s.store)), nil
+		return s.locations(ctx, s.workspaceIndex().ReferencesContext(ctx, s.rootsFor(path), target, s.store)), nil
 	}
 	content, version, err := s.read(path)
 	if err != nil {
-		return s.locations(s.workspaceIndex().References(s.rootsFor(path), target, s.store)), nil
+		return s.locations(ctx, s.workspaceIndex().ReferencesContext(ctx, s.rootsFor(path), target, s.store)), nil
 	}
 
 	if offset, ok := document.NewMapper(content).Offset(params.Position.Line, params.Position.Character); ok {
@@ -44,12 +44,15 @@ func (s *Server) References(_ context.Context, params *protocol.ReferenceParams)
 		}
 	}
 
-	return s.locations(s.workspaceIndex().References(s.rootsFor(path), target, s.store)), nil
+	return s.locations(ctx, s.workspaceIndex().ReferencesContext(ctx, s.rootsFor(path), target, s.store)), nil
 }
 
-func (s *Server) locations(refs []workspace.Reference) []protocol.Location {
+func (s *Server) locations(ctx context.Context, refs []workspace.Reference) []protocol.Location {
 	locs := make([]protocol.Location, 0, len(refs))
 	for _, r := range refs {
+		if ctx.Err() != nil {
+			return nil
+		}
 		m := document.NewMapper(r.Content)
 		sl, sc := m.Position(r.Ref.Start)
 		el, ec := m.Position(r.Ref.End)

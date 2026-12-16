@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"sync"
@@ -54,25 +55,31 @@ func (ix *Index) InvalidateFiles() {
 	}
 	ix.mu.Lock()
 	defer ix.mu.Unlock()
-	clear(ix.lists)
+	// An in-flight walk must only populate the map it started with.
+	if ix.cacheLists {
+		ix.lists = make(map[string][]string)
+	}
 }
 
 // scan returns the kustomization files under root, from cache if enabled.
-func (ix *Index) scan(root string) []string {
-	if ix != nil && ix.cacheLists {
-		ix.mu.Lock()
-		files, ok := ix.lists[root]
-		ix.mu.Unlock()
-		if ok {
-			return files
-		}
+func (ix *Index) scan(ctx context.Context, root string) []string {
+	if ix == nil || !ix.cacheLists {
+		return walk(ctx, root)
 	}
-	files := walk(root)
-	if ix != nil && ix.cacheLists {
-		ix.mu.Lock()
-		ix.lists[root] = files
-		ix.mu.Unlock()
+	ix.mu.Lock()
+	lists := ix.lists
+	files, ok := lists[root]
+	ix.mu.Unlock()
+	if ok {
+		return files
 	}
+	files = walk(ctx, root)
+	if ctx.Err() != nil {
+		return nil
+	}
+	ix.mu.Lock()
+	lists[root] = files
+	ix.mu.Unlock()
 	return files
 }
 

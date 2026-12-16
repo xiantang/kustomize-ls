@@ -52,7 +52,7 @@ func (s *Server) DidChangeConfiguration(_ context.Context, params *protocol.DidC
 	}
 	s.mu.Lock()
 	s.crdPaths = paths
-	clear(s.crdExpanded)
+	s.resetCRDFilesLocked()
 	s.mu.Unlock()
 	s.logger.Printf("crdPaths: %v", paths)
 	s.scheduleDiagnostics()
@@ -63,8 +63,16 @@ func (s *Server) DidChangeConfiguration(_ context.Context, params *protocol.DidC
 // created or deleted.
 func (s *Server) invalidateCRDFiles() {
 	s.mu.Lock()
-	clear(s.crdExpanded)
+	s.resetCRDFilesLocked()
 	s.mu.Unlock()
+}
+
+// Swap maps so an expansion started before invalidation can only populate
+// the old map. A nil map means file watching is inactive.
+func (s *Server) resetCRDFilesLocked() {
+	if s.crdExpanded != nil {
+		s.crdExpanded = make(map[string][]string)
+	}
 }
 
 // storeBuffers adapts the document store to crd.Buffers.
@@ -83,7 +91,7 @@ type crdRegistries map[string]*crd.Registry
 // matched by crdPaths (relative patterns are interpreted against each
 // workspace root) and every file listed under `crds:` in a kustomization of
 // the workspace. Earlier files win when two define the same type.
-func (s *Server) crdRegistry(path string, batch crdRegistries) *crd.Registry {
+func (s *Server) crdRegistry(ctx context.Context, path string, batch crdRegistries) *crd.Registry {
 	roots := s.rootsFor(path)
 	key := strings.Join(roots, "\x00")
 	if reg := batch[key]; reg != nil {
@@ -91,10 +99,16 @@ func (s *Server) crdRegistry(path string, batch crdRegistries) *crd.Registry {
 	}
 	var files []string
 	for _, r := range roots {
-		files = append(files, s.expandCRDPaths(r)...)
+		if ctx.Err() != nil {
+			return nil
+		}
+		files = append(files, s.expandCRDPaths(ctx, r)...)
 	}
 	ix := s.workspaceIndex()
-	for _, k := range ix.KustomizationFiles(roots, s.store) {
+	for _, k := range ix.KustomizationFilesContext(ctx, roots, s.store) {
+		if ctx.Err() != nil {
+			return nil
+		}
 		_, f, err := ix.Load(k, s.store)
 		if err != nil || f == nil {
 			continue
@@ -102,6 +116,9 @@ func (s *Server) crdRegistry(path string, batch crdRegistries) *crd.Registry {
 		for _, r := range f.Refs {
 			if r.Field != kustomize.FieldCrds {
 				continue
+			}
+			if ctx.Err() != nil {
+				return nil
 			}
 			if t, err := workspace.Resolve(k, r, s.store); err == nil {
 				files = append(files, t)
@@ -115,8 +132,8 @@ func (s *Server) crdRegistry(path string, batch crdRegistries) *crd.Registry {
 		seen[f] = true
 		return dup
 	})
-	reg := s.crdCache.Registry(files, storeBuffers{s.store})
-	if batch != nil {
+	reg := s.crdCache.Registry(ctx, files, storeBuffers{s.store})
+	if batch != nil && reg != nil {
 		batch[key] = reg
 	}
 	return reg
@@ -124,44 +141,42 @@ func (s *Server) crdRegistry(path string, batch crdRegistries) *crd.Registry {
 
 // expandCRDPaths expands crdPaths against root. Results are cached only
 // when the client reports file creation and deletion.
-func (s *Server) expandCRDPaths(root string) []string {
+func (s *Server) expandCRDPaths(ctx context.Context, root string) []string {
 	s.mu.Lock()
-	patterns, cache := s.crdPaths, s.watchDynamic
-	files, ok := s.crdExpanded[root]
+	patterns, cache := s.crdPaths, s.crdExpanded
+	files, ok := cache[root]
 	s.mu.Unlock()
 	if len(patterns) == 0 {
 		return nil
 	}
-	if ok && cache {
+	if ok {
 		return files
 	}
-	files = crd.Expand(root, patterns)
-	if cache {
+	files = crd.Expand(ctx, root, patterns)
+	if cache != nil && ctx.Err() == nil {
 		s.mu.Lock()
-		if slices.Equal(s.crdPaths, patterns) {
-			s.crdExpanded[root] = files
-		}
+		cache[root] = files
 		s.mu.Unlock()
 	}
 	return files
 }
 
 // crdDefinition finds the definition of the resource at the context.
-func (s *Server) crdDefinition(path string, ctx crd.Context) *crd.Definition {
+func (s *Server) crdDefinition(req context.Context, path string, ctx crd.Context) *crd.Definition {
 	if ctx.ResourceKind == "" || !strings.Contains(ctx.APIVersion, "/") {
 		return nil
 	}
-	return s.crdRegistry(path, nil).Lookup(ctx.APIVersion, ctx.ResourceKind)
+	return s.crdRegistry(req, path, nil).Lookup(ctx.APIVersion, ctx.ResourceKind)
 }
 
 // crdCompletion completes keys and enum values in a custom resource (or a
 // strategic-merge patch of one) from its CRD schema.
-func (s *Server) crdCompletion(path string, content []byte, offset int) protocol.CompletionResult {
+func (s *Server) crdCompletion(req context.Context, path string, content []byte, offset int) protocol.CompletionResult {
 	ctx, ok := crd.At(content, offset)
 	if !ok {
 		return nil
 	}
-	def := s.crdDefinition(path, ctx)
+	def := s.crdDefinition(req, path, ctx)
 	if def == nil {
 		return nil
 	}
@@ -175,6 +190,9 @@ func (s *Server) crdCompletion(path string, content []byte, offset int) protocol
 			return nil
 		}
 		for i, k := range obj.Keys() {
+			if req.Err() != nil {
+				return nil
+			}
 			if slices.Contains(ctx.Present, k.Name) {
 				continue
 			}
@@ -207,6 +225,9 @@ func (s *Server) crdCompletion(path string, content []byte, offset int) protocol
 			return nil
 		}
 		for i, v := range field.Values() {
+			if req.Err() != nil {
+				return nil
+			}
 			items = append(items, protocol.CompletionItem{
 				Label:    v.Label,
 				Kind:     protocol.CompletionItemKindEnumMember,
@@ -222,12 +243,12 @@ func (s *Server) crdCompletion(path string, content []byte, offset int) protocol
 }
 
 // crdHover describes the key under the cursor in a custom resource.
-func (s *Server) crdHover(path string, content []byte, offset int) *protocol.Hover {
+func (s *Server) crdHover(req context.Context, path string, content []byte, offset int) *protocol.Hover {
 	ctx, ok := crd.KeyAt(content, offset)
 	if !ok {
 		return nil
 	}
-	def := s.crdDefinition(path, ctx)
+	def := s.crdDefinition(req, path, ctx)
 	if def == nil {
 		return nil
 	}
@@ -263,7 +284,7 @@ func (s *Server) crdDiagnostics(path string, content []byte, batch crdRegistries
 	if !kustomize.IsYAML(path) {
 		return nil, false
 	}
-	issues, matched := crd.Validate(content, s.crdRegistry(path, batch))
+	issues, matched := crd.Validate(content, s.crdRegistry(context.Background(), path, batch))
 	if !matched {
 		return nil, false
 	}
@@ -280,11 +301,11 @@ func (s *Server) crdDiagnostics(path string, content []byte, batch crdRegistries
 
 // crdPointerChildren lists JSON pointer segments below parent from the CRD
 // schemas of the patch's targets, for JSON 6902 patch completion.
-func (s *Server) crdPointerChildren(path string, sels []*kustomize.Selector, parent string) []patch.Child {
+func (s *Server) crdPointerChildren(req context.Context, path string, sels []*kustomize.Selector, parent string) []patch.Child {
 	if len(sels) == 0 {
 		return nil
 	}
-	reg := s.crdRegistry(path, nil)
+	reg := s.crdRegistry(req, path, nil)
 	var segs []string
 	if parent != "" {
 		for seg := range strings.SplitSeq(strings.TrimPrefix(parent, "/"), "/") {
@@ -293,6 +314,9 @@ func (s *Server) crdPointerChildren(path string, sels []*kustomize.Selector, par
 	}
 	var out []patch.Child
 	for _, sel := range sels {
+		if req.Err() != nil {
+			return nil
+		}
 		for _, def := range reg.Match(sel.Group, sel.Version, sel.Kind) {
 			obj, ok := def.Schema.AtPath(segs)
 			if !ok || obj == nil {
@@ -303,6 +327,9 @@ func (s *Server) crdPointerChildren(path string, sels []*kustomize.Selector, par
 				continue
 			}
 			for _, k := range obj.Keys() {
+				if req.Err() != nil {
+					return nil
+				}
 				out = append(out, patch.Child{Segment: strings.ReplaceAll(strings.ReplaceAll(k.Name, "~", "~0"), "/", "~1"), Detail: k.Schema.TypeName()})
 			}
 			break // the storage (or first) version is enough

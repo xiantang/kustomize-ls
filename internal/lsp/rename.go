@@ -39,7 +39,7 @@ func (s *Server) renameRef(u lspuri.URI, pos protocol.Position) (path string, co
 }
 
 // PrepareRename offers the path of the entry under the cursor.
-func (s *Server) PrepareRename(_ context.Context, params *protocol.PrepareRenameParams) (protocol.PrepareRenameResult, error) {
+func (s *Server) PrepareRename(ctx context.Context, params *protocol.PrepareRenameParams) (protocol.PrepareRenameResult, error) {
 	path, content, ref, ok, err := s.renameRef(params.TextDocument.URI, params.Position)
 	if err != nil || !ok {
 		return nil, err
@@ -56,7 +56,7 @@ func (s *Server) PrepareRename(_ context.Context, params *protocol.PrepareRename
 
 // Rename moves the file or directory the entry under the cursor names and
 // updates every entry in the workspace that refers to it.
-func (s *Server) Rename(_ context.Context, params *protocol.RenameParams) (*protocol.WorkspaceEdit, error) {
+func (s *Server) Rename(ctx context.Context, params *protocol.RenameParams) (*protocol.WorkspaceEdit, error) {
 	path, _, ref, ok, err := s.renameRef(params.TextDocument.URI, params.Position)
 	if err != nil || !ok {
 		return nil, err
@@ -67,7 +67,7 @@ func (s *Server) Rename(_ context.Context, params *protocol.RenameParams) (*prot
 	if !canRename {
 		return nil, errors.New("this editor can't rename files through the language server")
 	}
-	plan, err := rename.New(path, ref, params.NewName, s.rootsFor(path), s.store, s.workspaceIndex())
+	plan, err := rename.New(ctx, path, ref, params.NewName, s.rootsFor(path), s.store, s.workspaceIndex())
 	if err != nil {
 		return nil, err
 	}
@@ -98,7 +98,7 @@ func (s *Server) entryEdits(files []rename.FileEdits) []protocol.DocumentChange 
 // WillRenameFiles updates kustomization entries before the client moves
 // files or directories itself (e.g. from a file explorer). Problems never
 // block the move: they only mean no edits for that file.
-func (s *Server) WillRenameFiles(_ context.Context, params *protocol.RenameFilesParams) (*protocol.WorkspaceEdit, error) {
+func (s *Server) WillRenameFiles(ctx context.Context, params *protocol.RenameFilesParams) (*protocol.WorkspaceEdit, error) {
 	var batch []rename.Relocation
 	var roots []string
 	for _, f := range params.Files {
@@ -114,7 +114,10 @@ func (s *Server) WillRenameFiles(_ context.Context, params *protocol.RenameFiles
 			}
 		}
 	}
-	changes := s.entryEdits(rename.MoveBatch(batch, roots, s.store, s.workspaceIndex()))
+	changes := s.entryEdits(rename.MoveBatch(ctx, batch, roots, s.store, s.workspaceIndex()))
+	if ctx.Err() != nil {
+		return nil, protocol.ErrRequestCancelled
+	}
 	if len(changes) == 0 {
 		return nil, nil
 	}

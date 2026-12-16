@@ -1,6 +1,7 @@
 package crd
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -238,7 +239,7 @@ func TestExpand(t *testing.T) {
 		{[]string{"c/four.json", filepath.Join(dir, "a", "one.yaml"), "missing"}, []string{"c/four.json", "a/one.yaml"}},
 	}
 	for _, tt := range tests {
-		if got := rel(Expand(dir, tt.patterns)); !slices.Equal(got, tt.want) {
+		if got := rel(Expand(t.Context(), dir, tt.patterns)); !slices.Equal(got, tt.want) {
 			t.Errorf("%q: got %q, want %q", tt.patterns, got, tt.want)
 		}
 	}
@@ -268,5 +269,28 @@ spec:
 		if issues, matched := Validate(doc, reg); !matched || len(issues) != 0 {
 			t.Fatalf("schema %q: matched=%v issues=%v", schema, matched, issues)
 		}
+	}
+}
+
+type cancelingBuffers struct {
+	cancel context.CancelFunc
+	reads  int
+}
+
+func (b *cancelingBuffers) IsOpen(string) bool { return true }
+
+func (b *cancelingBuffers) ReadFile(string) ([]byte, error) {
+	b.reads++
+	b.cancel()
+	return nil, nil
+}
+
+func TestRegistryStopsLoadingOnCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	bufs := &cancelingBuffers{cancel: cancel}
+	reg := NewCache().Registry(ctx, []string{"first.yaml", "second.yaml"}, bufs)
+	if reg != nil || bufs.reads != 1 {
+		t.Fatalf("canceled registry = %v, read %d files", reg, bufs.reads)
 	}
 }

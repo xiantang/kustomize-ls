@@ -69,7 +69,7 @@ func rel(dir, path string) string {
 
 // Hover describes the entry under the cursor: what it resolves to, or why
 // it does not. Elsewhere in a kustomization it lists who references it.
-func (s *Server) Hover(_ context.Context, params *protocol.HoverParams) (*protocol.Hover, error) {
+func (s *Server) Hover(ctx context.Context, params *protocol.HoverParams) (*protocol.Hover, error) {
 	path, content, version, offset, ok := s.kustomizationAt(params.TextDocument.URI, params.Position)
 	if !ok {
 		// Any other file: which kustomizations include it?
@@ -78,11 +78,11 @@ func (s *Server) Hover(_ context.Context, params *protocol.HoverParams) (*protoc
 			return nil, nil
 		}
 		if p, content, offset, ok := s.yamlAt(params.TextDocument.URI, params.Position); ok {
-			if h := s.crdHover(p, content, offset); h != nil {
+			if h := s.crdHover(ctx, p, content, offset); h != nil {
 				return h, nil
 			}
 		}
-		return s.referencedByHover(p), nil
+		return s.referencedByHover(ctx, p), nil
 	}
 	if ref, ok := s.refAt(path, version, content, offset); ok {
 		dir, _ := workspace.BaseDir(path, ref)
@@ -118,13 +118,13 @@ func (s *Server) Hover(_ context.Context, params *protocol.HoverParams) (*protoc
 		}
 		return markdownHover(b.String(), &r), nil
 	}
-	return s.referencedByHover(path), nil
+	return s.referencedByHover(ctx, path), nil
 }
 
 // referencedByHover lists the kustomization entries that reference path, or
 // returns nil when there are none.
-func (s *Server) referencedByHover(path string) *protocol.Hover {
-	refs := s.workspaceIndex().References(s.rootsFor(path), path, s.store)
+func (s *Server) referencedByHover(ctx context.Context, path string) *protocol.Hover {
+	refs := s.workspaceIndex().ReferencesContext(ctx, s.rootsFor(path), path, s.store)
 	if len(refs) == 0 {
 		return nil
 	}
@@ -176,14 +176,14 @@ func (s *Server) DocumentLink(_ context.Context, params *protocol.DocumentLinkPa
 }
 
 // Completion proposes files and directories while typing a path field.
-func (s *Server) Completion(_ context.Context, params *protocol.CompletionParams) (protocol.CompletionResult, error) {
+func (s *Server) Completion(request context.Context, params *protocol.CompletionParams) (protocol.CompletionResult, error) {
 	path, content, _, offset, ok := s.kustomizationAt(params.TextDocument.URI, params.Position)
 	if !ok || !kustomize.IsKustomizationFile(path) {
 		if path, content, offset, ok := s.yamlAt(params.TextDocument.URI, params.Position); ok {
-			if items, _ := s.patchCompletion(path, content, offset).(protocol.CompletionItemSlice); len(items) > 0 {
+			if items, _ := s.patchCompletion(request, path, content, offset).(protocol.CompletionItemSlice); len(items) > 0 {
 				return items, nil
 			}
-			return s.crdCompletion(path, content, offset), nil
+			return s.crdCompletion(request, path, content, offset), nil
 		}
 		return nil, nil
 	}

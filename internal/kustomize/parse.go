@@ -312,6 +312,11 @@ func mappingValue(m *yaml.Node, key string) *yaml.Node {
 
 func lineStarts(content []byte) []int {
 	starts := []int{0}
+	// yaml.v3 consumes the initial UTF-8 BOM before counting columns.
+	// Keep offsets relative to the original buffer for navigation and edits.
+	if bytes.HasPrefix(content, []byte("\ufeff")) {
+		starts[0] = len("\ufeff")
+	}
 	for i, b := range content {
 		if b == '\n' {
 			starts = append(starts, i+1)
