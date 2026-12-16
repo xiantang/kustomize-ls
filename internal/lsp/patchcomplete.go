@@ -1,6 +1,7 @@
 package lsp
 
 import (
+	"context"
 	"fmt"
 	"slices"
 
@@ -15,12 +16,12 @@ import (
 // patchCompletion completes inside a JSON 6902 patch file: operation keys,
 // `op` values, and JSON pointer segments from the resources the patch
 // targets (found through the kustomizations that reference the file).
-func (s *Server) patchCompletion(path string, content []byte, offset int) protocol.CompletionResult {
+func (s *Server) patchCompletion(request context.Context, path string, content []byte, offset int) protocol.CompletionResult {
 	ctx, ok := patch.At(content, offset)
 	if !ok {
 		return nil
 	}
-	targets, sels := s.patchTargets(path)
+	targets, sels := s.patchTargets(request, path)
 	if len(targets) == 0 && len(sels) == 0 && !patch.LooksLikeJSONPatch(content) {
 		return nil
 	}
@@ -57,7 +58,7 @@ func (s *Server) patchCompletion(path string, content []byte, offset int) protoc
 				lists = append(lists, c)
 			}
 		}
-		lists = append(lists, s.crdPointerChildren(path, sels, ctx.Parent))
+		lists = append(lists, s.crdPointerChildren(request, path, sels, ctx.Parent))
 		for i, c := range patch.MergeChildren(lists...) {
 			text := c.Segment
 			if !ctx.Rooted {
@@ -75,15 +76,15 @@ func sortIndex(i int) string {
 
 // patchTargets returns the resource documents targeted by the patches and
 // patchesJson6902 entries that reference path, and their target selectors.
-func (s *Server) patchTargets(path string) (docs []*yaml.Node, sels []*kustomize.Selector) {
-	for _, r := range s.workspaceIndex().References(s.rootsFor(path), path, s.store) {
+func (s *Server) patchTargets(ctx context.Context, path string) (docs []*yaml.Node, sels []*kustomize.Selector) {
+	for _, r := range s.workspaceIndex().ReferencesContext(ctx, s.rootsFor(path), path, s.store) {
 		if r.Ref.Field != kustomize.FieldPatches && r.Ref.Field != kustomize.FieldPatchesJson6902 {
 			continue
 		}
 		if r.Ref.Target != nil {
 			sels = append(sels, r.Ref.Target)
 		}
-		docs = append(docs, patch.TargetDocuments(r.Kustomization, r.Ref.Target, s.store)...)
+		docs = append(docs, patch.TargetDocuments(ctx, r.Kustomization, r.Ref.Target, s.store)...)
 	}
 	return docs, sels
 }

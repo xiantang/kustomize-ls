@@ -15,12 +15,54 @@ import (
 // the change is applied. Here lifecycle and text synchronization messages run
 // inline on the read loop, in wire order, and only other requests are released
 // to run concurrently. Every request therefore sees all earlier buffer updates.
-func newConn(ctx context.Context, s protocol.Server, stream jsonrpc2.Stream) (context.Context, jsonrpc2.Conn, protocol.Client) {
+func newConn(ctx context.Context, s *Server, stream jsonrpc2.Stream) (context.Context, jsonrpc2.Conn, protocol.Client) {
 	conn := jsonrpc2.NewConn(stream, jsonrpc2.WithCodec(codec{}))
 	client := protocol.ClientDispatcher(conn)
 	ctx = protocol.WithClient(ctx, client)
-	conn.Go(ctx, ordered(protocol.ServerHandler(s, jsonrpc2.MethodNotFoundHandler)))
+	conn.Go(ctx, s.lifecycle(ordered(protocol.ServerHandler(s, jsonrpc2.MethodNotFoundHandler))))
 	return ctx, conn, client
+}
+
+type sessionPhase uint8
+
+const (
+	awaitingInitialize sessionPhase = iota
+	awaitingInitialized
+	running
+	shutDown
+)
+
+// lifecycle checks messages before concurrent dispatch. Only successful
+// lifecycle handlers advance the phase, so a malformed initialize can retry.
+func (s *Server) lifecycle(next jsonrpc2.Handler) jsonrpc2.Handler {
+	return func(ctx context.Context, req *jsonrpc2.Request) (any, error) {
+		s.mu.Lock()
+		phase := s.phase
+		s.mu.Unlock()
+		m := req.Method()
+		if req.IsCall() {
+			switch {
+			case phase == awaitingInitialize && m != protocol.MethodInitialize:
+				return nil, jsonrpc2.NewError(jsonrpc2.ServerNotInitialized, "server not initialized")
+			case phase == shutDown:
+				return nil, jsonrpc2.NewError(jsonrpc2.InvalidRequest, "server has shut down")
+			case m == protocol.MethodInitialize && phase != awaitingInitialize:
+				return nil, jsonrpc2.NewError(jsonrpc2.InvalidRequest, "server already initialized")
+			case m == protocol.MethodExit || m == protocol.MethodInitialized:
+				return nil, jsonrpc2.Errorf(jsonrpc2.InvalidRequest, "%s must be a notification", m)
+			}
+		} else if m != protocol.MethodExit {
+			switch {
+			case phase == awaitingInitialize || phase == shutDown:
+				return nil, nil
+			case m == protocol.MethodInitialize || m == protocol.MethodShutdown:
+				return nil, nil
+			case m == protocol.MethodInitialized && phase != awaitingInitialized:
+				return nil, nil
+			}
+		}
+		return next(ctx, req)
+	}
 }
 
 // ordered dispatches inline methods on the read loop and everything else
@@ -37,7 +79,14 @@ func newConn(ctx context.Context, s protocol.Server, stream jsonrpc2.Stream) (co
 // cancel. $/cancelRequest itself is answered by protocol.CancelHandler
 // without deriving a context.
 func ordered(server jsonrpc2.Handler) jsonrpc2.Handler {
-	cancellable := protocol.CancelHandler(server)
+	cancellable := protocol.CancelHandler(func(ctx context.Context, req *jsonrpc2.Request) (any, error) {
+		result, err := server(ctx, req)
+		// A canceled scan must never return a partial result or a workspace edit.
+		if ctx.Err() != nil {
+			return nil, protocol.ErrRequestCancelled
+		}
+		return result, err
+	})
 	return func(ctx context.Context, req *jsonrpc2.Request) (any, error) {
 		switch m := req.Method(); {
 		case m == protocol.MethodCancelRequest:

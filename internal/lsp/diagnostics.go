@@ -29,7 +29,7 @@ func (s *Server) scheduleDiagnostics() {
 // Any buffer change re-checks all of them, because creating or editing one
 // file can fix or break references in another. It runs until done closes.
 func (s *Server) diagnosticsLoop(ctx context.Context, client protocol.Client, done <-chan struct{}) {
-	published := make(map[string]string) // path -> fingerprint of last publish
+	published := make(map[lspuri.URI]string) // URI -> fingerprint of last publish
 	for {
 		select {
 		case <-done:
@@ -45,11 +45,10 @@ func (s *Server) diagnosticsLoop(ctx context.Context, client protocol.Client, do
 	}
 }
 
-func (s *Server) publishDiagnostics(ctx context.Context, client protocol.Client, published map[string]string) {
+func (s *Server) publishDiagnostics(ctx context.Context, client protocol.Client, published map[lspuri.URI]string) {
 	registries := make(crdRegistries)
-	open := make(map[string]bool)
+	open := make(map[lspuri.URI]bool)
 	for _, path := range s.store.Paths() {
-
 		doc, ok := s.store.Get(path)
 		if !ok {
 			continue
@@ -70,40 +69,29 @@ func (s *Server) publishDiagnostics(ctx context.Context, client protocol.Client,
 				continue
 			}
 		}
-		open[path] = true
+		u := s.uriFor(path)
+		open[u] = true
 		diags := toProtocol(doc.Content, issues)
-		fp := fmt.Sprint(doc.Version, diags)
-		if published[path] == fp {
+		fp := fmt.Sprint(doc.Session, doc.Version, diags)
+		if published[u] == fp {
 			continue
 		}
-		if s.send(ctx, client, path, protocol.NewOptional(doc.Version), diags) {
-			published[path] = fp
+		if s.send(ctx, client, u, protocol.NewOptional(doc.Version), diags) {
+			published[u] = fp
 		}
 	}
 	// Clear diagnostics of buffers that were closed.
-	for path := range published {
-		if !open[path] {
-			s.send(ctx, client, path, protocol.Optional[int32]{}, []protocol.Diagnostic{})
-			delete(published, path)
-			s.mu.Lock()
-			if _, reopened := s.store.Get(path); !reopened {
-				delete(s.uris, path)
-			}
-			s.mu.Unlock()
+	for u := range published {
+		if !open[u] && s.send(ctx, client, u, protocol.Optional[int32]{}, []protocol.Diagnostic{}) {
+			delete(published, u)
 		}
 	}
 }
 
-func (s *Server) send(ctx context.Context, client protocol.Client, path string, version protocol.Optional[int32], diags []protocol.Diagnostic) bool {
-	s.mu.Lock()
-	u, ok := s.uris[path]
-	s.mu.Unlock()
-	if !ok {
-		u = lspuri.URI(uriFromPath(path))
-	}
+func (s *Server) send(ctx context.Context, client protocol.Client, u lspuri.URI, version protocol.Optional[int32], diags []protocol.Diagnostic) bool {
 	err := client.PublishDiagnostics(ctx, &protocol.PublishDiagnosticsParams{URI: u, Version: version, Diagnostics: diags})
 	if err != nil {
-		s.logger.Printf("publishDiagnostics %s: %v", path, err)
+		s.logger.Printf("publishDiagnostics %s: %v", u, err)
 		return false
 	}
 	return true

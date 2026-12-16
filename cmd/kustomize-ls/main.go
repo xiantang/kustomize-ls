@@ -49,6 +49,9 @@ func main() {
 	logger.Printf("%s %s started (pid %d)", lsp.Name, resolveVersion(), os.Getpid())
 
 	err := lsp.New(resolveVersion(), logger).Serve(ctx, stdio{})
+	if errors.Is(err, lsp.ErrExitWithoutShutdown) {
+		os.Exit(1)
+	}
 	if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, io.EOF) {
 		logger.Printf("server stopped: %v", err)
 	}

@@ -66,7 +66,7 @@ func apply(t *testing.T, root string, p Plan) map[string]string {
 func plan(t *testing.T, root, k, value, newValue string) (Plan, error) {
 	t.Helper()
 	kp := filepath.Join(root, k)
-	return New(kp, refNamed(t, kp, value), newValue, []string{root}, document.NewStore(), workspace.NewIndex(false))
+	return New(t.Context(), kp, refNamed(t, kp, value), newValue, []string{root}, document.NewStore(), workspace.NewIndex(false))
 }
 
 func TestRenameFile(t *testing.T) {

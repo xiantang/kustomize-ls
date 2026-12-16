@@ -13,6 +13,7 @@ import (
 type Document struct {
 	Path    string
 	Version int32
+	Session uint64 // stable across edits, changes on each Open
 	Content []byte
 }
 
@@ -22,8 +23,9 @@ type Document struct {
 // Notifications may be handled concurrently and out of order, so Update
 // ignores versions older than the one already stored.
 type Store struct {
-	mu   sync.RWMutex
-	docs map[string]Document
+	mu          sync.RWMutex
+	docs        map[string]Document
+	nextSession uint64
 }
 
 // NewStore returns an empty store.
@@ -36,7 +38,8 @@ func (s *Store) Open(path string, version int32, content []byte) {
 	path = filepath.Clean(path)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.docs[path] = Document{Path: path, Version: version, Content: clone(content)}
+	s.nextSession++
+	s.docs[path] = Document{Path: path, Version: version, Session: s.nextSession, Content: clone(content)}
 }
 
 // Update replaces a buffer's content if version is not older than the stored
@@ -46,10 +49,16 @@ func (s *Store) Update(path string, version int32, content []byte) bool {
 	path = filepath.Clean(path)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if cur, ok := s.docs[path]; ok && version < cur.Version {
+	cur, ok := s.docs[path]
+	if ok && version < cur.Version {
 		return false
 	}
-	s.docs[path] = Document{Path: path, Version: version, Content: clone(content)}
+	if !ok {
+		s.nextSession++
+		cur.Session = s.nextSession
+	}
+	cur.Path, cur.Version, cur.Content = path, version, clone(content)
+	s.docs[path] = cur
 	return true
 }
 

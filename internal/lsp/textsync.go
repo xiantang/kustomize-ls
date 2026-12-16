@@ -63,6 +63,7 @@ func (s *Server) DidClose(_ context.Context, params *protocol.DidCloseTextDocume
 	s.store.Close(path)
 	s.mu.Lock()
 	delete(s.lastGood, path)
+	delete(s.uris, path)
 	s.mu.Unlock()
 	s.scheduleDiagnostics()
 	return nil

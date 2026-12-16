@@ -4,6 +4,7 @@ package lsp
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log"
 	"path/filepath"
@@ -25,6 +26,10 @@ import (
 // Name is the server name reported to clients.
 const Name = "kustomize-ls"
 
+// ErrExitWithoutShutdown signals that the client sent exit out of sequence.
+// The LSP requires an exit status of 1 in this case.
+var ErrExitWithoutShutdown = errors.New("received exit without shutdown")
+
 // shutdownGrace bounds how long Serve waits for the connection to wind down
 // after its context is cancelled.
 const shutdownGrace = 500 * time.Millisecond
@@ -39,20 +44,20 @@ type Server struct {
 	store   *document.Store
 
 	mu       sync.Mutex
-	lastGood map[string]parsed     // path -> last successful parse
-	stop     context.CancelFunc    // ends Serve; set while serving
+	lastGood map[string]parsed       // path -> last successful parse
+	stop     context.CancelCauseFunc // ends Serve; set while serving
+	phase    sessionPhase
 	roots    []string              // workspace roots from initialize
 	uris     map[string]lspuri.URI // open document path -> URI as the client sent it
 
 	dirty chan struct{} // signals the diagnostics worker
 
 	index        *workspace.Index
-	client       protocol.Client // server -> client calls
-	watchDynamic bool            // client supports dynamic didChangeWatchedFiles registration
-	renameFiles  bool            // client applies file renames in workspace edits
+	watchDynamic bool // client supports dynamic didChangeWatchedFiles registration
+	renameFiles  bool // client applies file renames in workspace edits
 
 	crdPaths    []string            // crdPaths setting
-	crdExpanded map[string][]string // workspace root -> files matched by crdPaths
+	crdExpanded map[string][]string // root -> files matched by crdPaths, nil until watching
 	crdCache    *crd.Cache
 }
 
@@ -80,26 +85,21 @@ func New(version string, logger *log.Logger) *Server {
 		index:    workspace.NewIndex(false),
 		uris:     make(map[string]lspuri.URI),
 		dirty:    make(chan struct{}, 1),
-
-		crdExpanded: make(map[string][]string),
-		crdCache:    crd.NewCache(),
+		crdCache: crd.NewCache(),
 	}
 }
 
 // Serve runs the server on rwc until the connection closes or the client
 // sends `exit`.
 func (s *Server) Serve(ctx context.Context, rwc io.ReadWriteCloser) error {
-	ctx, stop := context.WithCancel(ctx)
-	defer stop()
+	ctx, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
 	// Install stop before newConn starts the read loop, so an `exit` that is
 	// already buffered on rwc still finds it.
 	s.mu.Lock()
 	s.stop = stop
 	s.mu.Unlock()
 	_, conn, client := newConn(ctx, s, jsonrpc2.NewStream(rwc))
-	s.mu.Lock()
-	s.client = client
-	s.mu.Unlock()
 	go s.diagnosticsLoop(ctx, client, conn.Done())
 
 	select {
@@ -113,10 +113,13 @@ func (s *Server) Serve(ctx context.Context, rwc io.ReadWriteCloser) error {
 		case <-conn.Done():
 		case <-time.After(shutdownGrace):
 		}
-		return ctx.Err()
 	case <-conn.Done():
-		return conn.Err()
 	}
+	// The read loop can finish concurrently with exit.
+	if err := context.Cause(ctx); err != nil {
+		return err
+	}
+	return conn.Err()
 }
 
 // Initialize records the workspace roots and advertises full-document sync,
@@ -135,15 +138,12 @@ func (s *Server) Initialize(_ context.Context, params *protocol.InitializeParams
 		renameFiles = slices.Contains(ws.WorkspaceEdit.ResourceOperations, protocol.ResourceOperationKindRename)
 	}
 	s.mu.Lock()
+	s.phase = awaitingInitialized
 	s.roots = roots
 	s.watchDynamic = dynamic
 	s.renameFiles = renameFiles
-	// Directory scans can be cached only if the client reports file
-	// creation and deletion; otherwise every query rescans.
-	s.index = workspace.NewIndex(dynamic)
 	if paths, ok := parseCRDPaths(params.InitializationOptions); ok {
 		s.crdPaths = paths
-		clear(s.crdExpanded)
 	}
 	s.mu.Unlock()
 	s.logger.Printf("workspace roots: %v", roots)
@@ -155,6 +155,7 @@ func (s *Server) Initialize(_ context.Context, params *protocol.InitializeParams
 			TextDocumentSync: &protocol.TextDocumentSyncOptions{
 				OpenClose: &openClose,
 				Change:    &change,
+				Save:      protocol.Boolean(true),
 			},
 			DefinitionProvider:   protocol.Boolean(true),
 			ReferencesProvider:   protocol.Boolean(true),
@@ -191,15 +192,20 @@ const watchRegistration = `{"watchers":[` +
 // Initialized registers file watching when the client supports it.
 func (s *Server) Initialized(ctx context.Context, _ *protocol.InitializedParams) error {
 	s.mu.Lock()
-	client, dynamic := s.client, s.watchDynamic
+	s.phase = running
+	dynamic := s.watchDynamic
 	s.mu.Unlock()
-	if client == nil || !dynamic {
+	// newConn installs the dispatcher before starting the read loop, so it
+	// is available even if initialized arrives before newConn returns.
+	client, ok := protocol.ClientFromContext(ctx)
+	if !ok || !dynamic {
 		return nil
 	}
 	// This handler runs on the read loop; a request back to the client must
-	// not block it, or the client's response could never be read.
+	// not block it, or the client's response could never be read. The
+	// notification context is pooled, so don't retain it in the goroutine.
 	go func() {
-		err := client.RegisterCapability(context.WithoutCancel(ctx), &protocol.RegistrationParams{
+		err := client.RegisterCapability(context.Background(), &protocol.RegistrationParams{
 			Registrations: []protocol.Registration{{
 				ID:              "kustomize-ls-watch",
 				Method:          protocol.MethodWorkspaceDidChangeWatchedFiles,
@@ -208,7 +214,15 @@ func (s *Server) Initialized(ctx context.Context, _ *protocol.InitializedParams)
 		})
 		if err != nil {
 			s.logger.Printf("register file watching: %v", err)
+			return
 		}
+		// Start with fresh lists only after the client has confirmed it
+		// will report creates and deletes. Earlier queries may still run.
+		s.mu.Lock()
+		s.index = workspace.NewIndex(true)
+		s.crdExpanded = make(map[string][]string)
+		s.mu.Unlock()
+		s.scheduleDiagnostics()
 	}()
 	return nil
 }
@@ -227,8 +241,13 @@ func (s *Server) DidChangeWatchedFiles(_ context.Context, params *protocol.DidCh
 	return nil
 }
 
-// Shutdown is a no-op: the server holds no external resources.
-func (s *Server) Shutdown(context.Context) error { return nil }
+// Shutdown stops accepting work while the client prepares to send exit.
+func (s *Server) Shutdown(context.Context) error {
+	s.mu.Lock()
+	s.phase = shutDown
+	s.mu.Unlock()
+	return nil
+}
 
 // Exit ends Serve. It cancels Serve's context rather than closing the
 // connection directly: closing waits for the read loop, which may be blocked
@@ -236,9 +255,13 @@ func (s *Server) Shutdown(context.Context) error { return nil }
 func (s *Server) Exit(context.Context) error {
 	s.mu.Lock()
 	stop := s.stop
+	var cause error
+	if s.phase != shutDown {
+		cause = ErrExitWithoutShutdown
+	}
 	s.mu.Unlock()
 	if stop != nil {
-		stop()
+		stop(cause)
 	}
 	return nil
 }
@@ -272,8 +295,6 @@ func workspaceRoots(params *protocol.InitializeParams) []string {
 	}
 	return roots
 }
-
-func uriFromPath(path string) string { return uri.FromPath(path) }
 
 func (s *Server) workspaceIndex() *workspace.Index {
 	s.mu.Lock()

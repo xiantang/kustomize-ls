@@ -1,6 +1,7 @@
 package lsp
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"go.lsp.dev/protocol"
+	lspuri "go.lsp.dev/uri"
 )
 
 // completeAt opens path with text and returns "newText@start-end" for each
@@ -280,11 +282,26 @@ func BenchmarkCRDDiagnostics(b *testing.B) {
 		s.store.Open(filepath.Join(dir, fmt.Sprintf("res%d.yaml", i)), 1, []byte("apiVersion: example.com/v1\nkind: Widget\nspec: {size: 3}\n"))
 	}
 	client := &recordingClient{diags: map[string][]protocol.Diagnostic{}, count: map[string]int{}}
-	published := map[string]string{}
+	published := map[lspuri.URI]string{}
 	for b.Loop() {
 		s.publishDiagnostics(b.Context(), client, published)
 	}
 	if len(published) != 20 {
 		b.Fatal(len(published))
+	}
+}
+
+func TestCanceledCRDExpansionDoesNotPopulateCache(t *testing.T) {
+	root := fixture(t, "crd")
+	srv := New("test", nil)
+	srv.crdPaths = []string{"crds/**/*.yaml"}
+	srv.crdExpanded = make(map[string][]string)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if got := srv.expandCRDPaths(ctx, root); got != nil || len(srv.crdExpanded) != 0 {
+		t.Fatalf("canceled expansion returned %v, cached %v", got, srv.crdExpanded)
+	}
+	if got := srv.expandCRDPaths(t.Context(), root); !slices.Contains(got, filepath.Join(root, "crds", "widget.yaml")) {
+		t.Fatalf("retry lost schema files: %v", got)
 	}
 }

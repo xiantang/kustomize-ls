@@ -3,7 +3,6 @@ package lsp
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"time"
 
@@ -43,15 +42,22 @@ func (s *Server) ExecuteCommand(ctx context.Context, params *protocol.ExecuteCom
 		out []byte
 		err error
 	}
+	ctx, cancel := context.WithTimeoutCause(ctx, buildTimeout, fmt.Errorf("kustomize build: timed out after %s", buildTimeout))
+	defer cancel()
+	if err := context.Cause(ctx); err != nil {
+		return nil, err
+	}
+	// Return promptly even if krusty is inside a non-interruptible transform.
 	ch := make(chan result, 1)
 	go func() {
-		out, err := render.Build(path, s.store)
+		out, err := render.Build(ctx, path, s.store)
 		ch <- result{out, err}
 	}()
-	ctx, cancel := context.WithTimeout(ctx, buildTimeout)
-	defer cancel()
 	select {
 	case r := <-ch:
+		if err := context.Cause(ctx); err != nil {
+			return nil, err
+		}
 		if r.err != nil {
 			return nil, jsonrpc2.Errorf(jsonrpc2.InternalError, "kustomize build: %v", r.err)
 		}
@@ -61,9 +67,6 @@ func (s *Server) ExecuteCommand(ctx context.Context, params *protocol.ExecuteCom
 		}
 		return protocol.LSPAny(b), nil
 	case <-ctx.Done():
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return nil, fmt.Errorf("kustomize build: timed out after %s", buildTimeout)
-		}
-		return nil, ctx.Err()
+		return nil, context.Cause(ctx)
 	}
 }

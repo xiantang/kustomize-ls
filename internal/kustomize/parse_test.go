@@ -82,6 +82,21 @@ func TestParseUnicodeBeforeValueOnSameLine(t *testing.T) {
 	}
 }
 
+func TestParseUTF8BOM(t *testing.T) {
+	src := "\ufeffresources: [日本/base, '😀.yaml', a.yaml]\r\ncomponents: [../common]\r\n"
+	f := mustParse(t, src)
+	want := []string{"日本/base", "'😀.yaml'", "a.yaml", "../common"}
+	if len(f.Refs) != len(want) {
+		t.Fatalf("got %+v", f.Refs)
+	}
+	for i, raw := range want {
+		r := f.Refs[i]
+		if r.Start != strings.Index(src, raw) || tok(src, r) != raw {
+			t.Errorf("ref %d = %+v, want token %q in original buffer", i, r, raw)
+		}
+	}
+}
+
 func TestParseCRLF(t *testing.T) {
 	src := "resources:\r\n  - a.yaml\r\n  - 'b.yaml'\r\n"
 	f := mustParse(t, src)

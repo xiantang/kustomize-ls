@@ -117,7 +117,7 @@ func At(content []byte, offset int) (Context, bool) {
 // at its own indentation, which YAML allows ("resources:" then "- a").
 func enclosing(content []byte, lineStart, indent int) (top, parent string, parentIndent int) {
 	parentIndent = -1
-	lines := strings.Split(string(content[:lineStart]), "\n")
+	lines := strings.Split(strings.TrimPrefix(string(content[:lineStart]), "\ufeff"), "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
 		l := strings.TrimRight(lines[i], "\r")
 		if strings.TrimSpace(l) == "" || strings.HasPrefix(strings.TrimSpace(l), "#") {

@@ -28,6 +28,7 @@ func TestAt(t *testing.T) {
 		segment   string // text from Start to cursor
 	}{
 		{"empty resources item", "resources:\n  - |", kustomize.FieldResources, "", ""},
+		{"UTF-8 BOM", "\ufeffresources:\n  - ../ba|", kustomize.FieldResources, "../ba", "ba"},
 		{"partial resources item", "resources:\n  - ../ba|", kustomize.FieldResources, "../ba", "ba"},
 		{"quoted", "resources:\n  - '../ba|", kustomize.FieldResources, "../ba", "ba"},
 		{"after other items", "kind: Kustomization\nresources:\n  - a.yaml\n  # comment\n\n  - sub/|", kustomize.FieldResources, "sub/", ""},
@@ -128,6 +129,7 @@ func TestKeyAt(t *testing.T) {
 		keys              []string
 	}{
 		{"partial key in patches item", "patches:\n  - pa|", "pa", []string{"path"}},
+		{"UTF-8 BOM", "\ufeffpatches:\n  - pa|", "pa", []string{"path"}},
 		{"full word", "patches:\n  - path|", "path", []string{"path"}},
 		{"empty item", "patches:\n- |", "", []string{"path"}},
 		{"sibling of target", "patches:\n  - target:\n      kind: X\n    p|", "p", []string{"path"}},
