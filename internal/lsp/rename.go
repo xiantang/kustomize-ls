@@ -3,6 +3,7 @@ package lsp
 import (
 	"context"
 	"errors"
+	"slices"
 
 	"go.lsp.dev/protocol"
 	lspuri "go.lsp.dev/uri"
@@ -49,7 +50,7 @@ func (s *Server) PrepareRename(_ context.Context, params *protocol.PrepareRename
 	}
 	return &protocol.PrepareRenamePlaceholder{
 		Range:       toRange(document.NewMapper(content), start, end),
-		Placeholder: string(content[start:end]),
+		Placeholder: ref.Value,
 	}, nil
 }
 
@@ -70,44 +71,26 @@ func (s *Server) Rename(_ context.Context, params *protocol.RenameParams) (*prot
 	if err != nil {
 		return nil, err
 	}
-	changes := s.entryEdits(plan)
+	changes := s.entryEdits(plan.Files)
 	changes = append(changes, &protocol.RenameFile{Kind: "rename", OldURI: s.uriFor(plan.From), NewURI: lspuri.URI(uri.FromPath(plan.To))})
 	return &protocol.WorkspaceEdit{DocumentChanges: changes}, nil
 }
 
-// entryEdits converts the entry updates of plans into text document edits,
-// one per kustomization file. An entry touched by several plans is edited
-// once, by the first.
-func (s *Server) entryEdits(plans ...rename.Plan) []protocol.DocumentChange {
-	type key struct {
-		path  string
-		start int
-	}
-	seen := map[key]bool{}
-	byPath := map[string]*protocol.TextDocumentEdit{}
+// entryEdits converts file edits into one document change per source file.
+func (s *Server) entryEdits(files []rename.FileEdits) []protocol.DocumentChange {
 	var changes []protocol.DocumentChange
-	for _, plan := range plans {
-		for _, f := range plan.Files {
-			m := document.NewMapper(f.Content)
-			tde := byPath[f.Path]
-			if tde == nil {
-				id := protocol.OptionalVersionedTextDocumentIdentifier{TextDocumentIdentifier: protocol.TextDocumentIdentifier{URI: s.uriFor(f.Path)}}
-				if d, ok := s.store.Get(f.Path); ok {
-					v := d.Version
-					id.Version = &v
-				}
-				tde = &protocol.TextDocumentEdit{TextDocument: id}
-				byPath[f.Path] = tde
-				changes = append(changes, tde)
-			}
-			for _, e := range f.Edits {
-				if seen[key{f.Path, e.Start}] {
-					continue
-				}
-				seen[key{f.Path, e.Start}] = true
-				tde.Edits = append(tde.Edits, &protocol.TextEdit{Range: toRange(m, e.Start, e.End), NewText: e.NewText})
-			}
+	for _, f := range files {
+		m := document.NewMapper(f.Content)
+		id := protocol.OptionalVersionedTextDocumentIdentifier{TextDocumentIdentifier: protocol.TextDocumentIdentifier{URI: s.uriFor(f.Path)}}
+		if d, ok := s.store.Get(f.Path); ok {
+			v := d.Version
+			id.Version = &v
 		}
+		tde := &protocol.TextDocumentEdit{TextDocument: id}
+		for _, e := range f.Edits {
+			tde.Edits = append(tde.Edits, &protocol.TextEdit{Range: toRange(m, e.Start, e.End), NewText: e.NewText})
+		}
+		changes = append(changes, tde)
 	}
 	return changes
 }
@@ -116,16 +99,22 @@ func (s *Server) entryEdits(plans ...rename.Plan) []protocol.DocumentChange {
 // files or directories itself (e.g. from a file explorer). Problems never
 // block the move: they only mean no edits for that file.
 func (s *Server) WillRenameFiles(_ context.Context, params *protocol.RenameFilesParams) (*protocol.WorkspaceEdit, error) {
-	var plans []rename.Plan
+	var batch []rename.Relocation
+	var roots []string
 	for _, f := range params.Files {
 		from, err1 := uri.ToPath(f.OldURI)
 		to, err2 := uri.ToPath(f.NewURI)
 		if err1 != nil || err2 != nil || from == to {
 			continue
 		}
-		plans = append(plans, rename.Move(from, to, s.rootsFor(from), s.store, s.workspaceIndex()))
+		batch = append(batch, rename.Relocation{From: from, To: to})
+		for _, root := range s.rootsFor(from) {
+			if !slices.Contains(roots, root) {
+				roots = append(roots, root)
+			}
+		}
 	}
-	changes := s.entryEdits(plans...)
+	changes := s.entryEdits(rename.MoveBatch(batch, roots, s.store, s.workspaceIndex()))
 	if len(changes) == 0 {
 		return nil, nil
 	}

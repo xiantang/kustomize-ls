@@ -85,11 +85,15 @@ func (f Field) MustBeDir() bool { return f == FieldHelmGlobals }
 // Ref is one path reference in a kustomization, e.g. an item of `resources`.
 type Ref struct {
 	Field Field
-	// Value is the decoded scalar value, e.g. "../../base".
+	// Value is the decoded path, e.g. "../../base".
 	Value string
 	// Start and End are the byte offsets of the scalar token in the source,
-	// including any surrounding quotes. End is exclusive.
+	// including any surrounding quotes, or just the path for key=path.
+	// End is exclusive.
 	Start, End int
+	// KeyedFile holds the complete key=path scalar for generator files.
+	// Navigation uses the path alone, but quoting must cover the whole item.
+	KeyedFile *Span
 	// Target is the `target:` selector of a patches/patchesJson6902 entry,
 	// if it has one.
 	Target *Selector
@@ -252,15 +256,16 @@ func (b *builder) add(field Field, n *yaml.Node, part string) bool {
 	if !ok {
 		return false
 	}
-	value := n.Value
-	if part != "" && part != value {
+	ref := Ref{Field: field, Value: n.Value, Start: start, End: end}
+	if part != "" && part != n.Value {
 		idx := bytes.LastIndex(b.content[start:end], []byte(part))
 		if idx < 0 {
 			return false // escaped in the source; can't map the range exactly
 		}
-		start, end, value = start+idx, start+idx+len(part), part
+		ref.KeyedFile = &Span{Value: n.Value, Start: start, End: end}
+		ref.Start, ref.End, ref.Value = start+idx, start+idx+len(part), part
 	}
-	b.f.Refs = append(b.f.Refs, Ref{Field: field, Value: value, Start: start, End: end})
+	b.f.Refs = append(b.f.Refs, ref)
 	return true
 }
 
@@ -339,7 +344,7 @@ func scalarRange(content []byte, lines []int, n *yaml.Node) (start, end int, ok 
 		_, size := utf8.DecodeRune(line[col:])
 		col += size
 	}
-	rest := line[col:]
+	start = lineStart + col
 
 	var length int
 	// Style is a bit set; Tagged and Flow bits may be combined with others.
@@ -348,13 +353,13 @@ func scalarRange(content []byte, lines []int, n *yaml.Node) (start, end int, ok 
 		// Block scalars are not meaningful paths.
 		return 0, 0, false
 	case n.Style&yaml.SingleQuotedStyle != 0:
-		length, ok = quotedLen(rest, '\'')
+		length, ok = quotedLen(content[start:], '\'')
 	case n.Style&yaml.DoubleQuotedStyle != 0:
-		length, ok = quotedLen(rest, '"')
+		length, ok = quotedLen(content[start:], '"')
 	default:
 		// Plain scalar: the raw token must equal the value on this line.
 		// (A tagged scalar such as `!!str x` starts at its tag and is skipped.)
-		if !bytes.HasPrefix(rest, []byte(n.Value)) {
+		if !bytes.HasPrefix(line[col:], []byte(n.Value)) {
 			return 0, 0, false
 		}
 		length, ok = len(n.Value), true
@@ -362,12 +367,12 @@ func scalarRange(content []byte, lines []int, n *yaml.Node) (start, end int, ok 
 	if !ok {
 		return 0, 0, false
 	}
-	return lineStart + col, lineStart + col + length, true
+	return start, start + length, true
 }
 
 // quotedLen returns the length of a quoted scalar starting at s[0] == quote,
-// including both quotes. A scalar that does not close on this line extends
-// to the end of the line.
+// including both quotes. YAML can fold a multiline token into a single
+// path, so only a closing quote marks a safe end for edits.
 func quotedLen(s []byte, quote byte) (int, bool) {
 	if len(s) == 0 || s[0] != quote {
 		return 0, false
@@ -382,7 +387,7 @@ func quotedLen(s []byte, quote byte) (int, bool) {
 			return i + 1, true
 		}
 	}
-	return len(s), true
+	return 0, false
 }
 
 // ScalarRange returns the byte range of the scalar token n in content,

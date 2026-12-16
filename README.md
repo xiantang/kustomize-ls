@@ -285,7 +285,7 @@ Updated as you type and when files change on disk:
 
 <details>
   <summary>
-    <b>CRD schemas</b>
+    <a name="crd-schemas"></a><b>CRD schemas</b>
   </summary>
 
 CustomResourceDefinitions (`apiextensions.k8s.io/v1` or `v1beta1`) come from the `crdPaths` setting and from every file listed under `crds:` in a kustomization of the workspace. They are read from local files only and are never fetched from a cluster or URL. In YAML documents whose `apiVersion` and `kind` match a served CRD version:
