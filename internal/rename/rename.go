@@ -109,7 +109,8 @@ func New(kustomization string, ref kustomize.Ref, newValue string, roots []strin
 	if !slices.Contains(files, kustomization) {
 		files = append(files, kustomization)
 	}
-	plan := move(from, to, files, fsys, ix)
+	moves := destinations{workspace.Canonical(from): workspace.Canonical(to)}
+	plan := Plan{From: from, To: to, Files: moves.edits(files, fsys, ix)}
 	if ref.Field.IsFlux() {
 		base, _ := workspace.BaseDir(kustomization, ref)
 		if _, ok := workspace.FluxValue(kustomization, ref, to, base); !ok {
@@ -123,35 +124,64 @@ func New(kustomization string, ref kustomize.Ref, newValue string, roots []strin
 // by other means (e.g. a file explorer), without validating the move
 // itself: the caller performs it.
 func Move(from, to string, roots []string, fsys workspace.FS, ix *workspace.Index) Plan {
-	if workspace.Within(workspace.Canonical(to), workspace.Canonical(from)) {
-		return Plan{From: from, To: to}
-	}
-	return move(from, to, ix.SourceFiles(roots, fsys), fsys, ix)
+	edits := MoveBatch([]Relocation{{From: from, To: to}}, roots, fsys, ix)
+	return Plan{From: from, To: to, Files: edits}
 }
 
-func move(from, to string, files []string, fsys workspace.FS, ix *workspace.Index) Plan {
-	cFrom, cTo := workspace.Canonical(from), workspace.Canonical(to)
-	moved := func(p string) (string, bool) {
-		if !workspace.Within(p, cFrom) {
+// Relocation maps an original path to its final path in a batch move.
+type Relocation struct {
+	From, To string
+}
+
+// MoveBatch rewrites each reference once using the final paths of both
+// the referring file and its target. Edits address the original files.
+func MoveBatch(batch []Relocation, roots []string, fsys workspace.FS, ix *workspace.Index) []FileEdits {
+	moves := make(destinations, len(batch))
+	for _, m := range batch {
+		from, to := workspace.Canonical(m.From), workspace.Canonical(m.To)
+		if !workspace.Within(to, from) {
+			moves[from] = to
+		}
+	}
+	if len(moves) == 0 {
+		return nil
+	}
+	return moves.edits(ix.SourceFiles(roots, fsys), fsys, ix)
+}
+
+type destinations map[string]string
+
+// Prefer the most specific move. Never feed a destination back into the
+// lookup, since another original path may have the same name (e.g. swaps).
+func (moves destinations) moved(p string) (string, bool) {
+	for from := p; ; {
+		if to, ok := moves[from]; ok {
+			rel, _ := filepath.Rel(from, p)
+			return filepath.Join(to, rel), true
+		}
+		parent := filepath.Dir(from)
+		if parent == from {
 			return p, false
 		}
-		rel, _ := filepath.Rel(cFrom, p)
-		return filepath.Join(cTo, rel), true
+		from = parent
 	}
-	plan := Plan{From: from, To: to}
+}
+
+func (moves destinations) edits(files []string, fsys workspace.FS, ix *workspace.Index) []FileEdits {
+	var result []FileEdits
 	for _, k := range files {
 		content, f, err := ix.Load(k, fsys)
 		if err != nil || f == nil {
 			continue
 		}
-		newK, kMoved := moved(workspace.Canonical(k))
+		newK, kMoved := moves.moved(workspace.Canonical(k))
 		var edits []Edit
 		for _, r := range f.Refs {
 			p, err := workspace.EntryPath(k, r, r.Value)
 			if err != nil {
 				continue
 			}
-			newP, pMoved := moved(workspace.Canonical(p))
+			newP, pMoved := moves.moved(workspace.Canonical(p))
 			var v string
 			if r.Field.IsFlux() {
 				// Flux values are paths inside the source artifact, not
@@ -160,7 +190,7 @@ func move(from, to string, files []string, fsys workspace.FS, ix *workspace.Inde
 				if err != nil {
 					continue
 				}
-				newBase, baseMoved := moved(workspace.Canonical(base))
+				newBase, baseMoved := moves.moved(workspace.Canonical(base))
 				if r.Field == kustomize.FieldFluxPath {
 					baseMoved = false
 				}
@@ -180,13 +210,18 @@ func move(from, to string, files []string, fsys workspace.FS, ix *workspace.Inde
 			if v == r.Value {
 				continue
 			}
-			edits = append(edits, Edit{Start: r.Start, End: r.End, NewText: quote(content[r.Start:r.End], v)})
+			start, end := r.Start, r.End
+			if item := r.KeyedFile; item != nil {
+				start, end = item.Start, item.End
+				v = strings.TrimSuffix(item.Value, r.Value) + v
+			}
+			edits = append(edits, Edit{Start: start, End: end, NewText: quote(content[start:end], v)})
 		}
 		if len(edits) > 0 {
-			plan.Files = append(plan.Files, FileEdits{Path: k, Content: content, Edits: edits})
+			result = append(result, FileEdits{Path: k, Content: content, Edits: edits})
 		}
 	}
-	return plan
+	return result
 }
 
 // rewrite expresses target as an entry value from dir, in the style of old.
@@ -221,7 +256,9 @@ func quote(orig []byte, value string) string {
 			return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(value) + `"`
 		}
 	}
-	if value == "" || strings.ContainsAny(value[:1], "-?:,[]{}#&*!|>'\"%@`") || strings.Contains(value, ": ") || strings.Contains(value, " #") {
+	// Flow collections treat delimiters anywhere in a plain scalar as syntax.
+	if value == "" || strings.ContainsAny(value[:1], "-?:#&*!|>'\"%@`") ||
+		strings.ContainsAny(value, ",[]{}") || strings.Contains(value, ": ") || strings.Contains(value, " #") {
 		return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(value) + `"`
 	}
 	return value

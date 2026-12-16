@@ -45,6 +45,20 @@ func TestParseBlockSequence(t *testing.T) {
 	}
 }
 
+func TestParseMultilineQuotedPaths(t *testing.T) {
+	for _, tc := range []struct{ raw, value string }{
+		{"\"service\\\n    .yaml\"", "service.yaml"},
+		{"\"service\\\r\n    \\\"prod\\\".yaml\"", `service"prod".yaml`},
+		{"'it''s\n    here.yaml'", "it's here.yaml"},
+	} {
+		src := "resources: [" + tc.raw + ", next.yaml]\n"
+		f := mustParse(t, src)
+		if len(f.Refs) != 2 || f.Refs[0].Value != tc.value || tok(src, f.Refs[0]) != tc.raw || tok(src, f.Refs[1]) != "next.yaml" {
+			t.Errorf("parsing %q: got %+v", src, f.Refs)
+		}
+	}
+}
+
 func TestParseFlowSequenceAndUnicode(t *testing.T) {
 	src := "resources: [日本/base, '😀x', b]\n"
 	f := mustParse(t, src)
