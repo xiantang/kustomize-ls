@@ -31,9 +31,6 @@ func (s *Server) renameRef(u lspuri.URI, pos protocol.Position) (path string, co
 	if perr != nil {
 		return "", nil, kustomize.Ref{}, false, errors.New("fix the YAML errors in this file before renaming")
 	}
-	if f == nil {
-		return "", nil, kustomize.Ref{}, false, nil
-	}
 	ref, ok = f.RefAt(offset)
 	return path, content, ref, ok, nil
 }

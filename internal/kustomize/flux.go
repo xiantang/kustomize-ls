@@ -109,13 +109,7 @@ func parseFlux(content []byte, newDecoder func(io.Reader) *yaml.Decoder) (f *Fil
 			}
 			return nil, err
 		}
-		root := &doc
-		if root.Kind == yaml.DocumentNode {
-			if len(root.Content) == 0 {
-				continue
-			}
-			root = root.Content[0]
-		}
+		root := doc.Content[0] // a decoded document always has a root node
 		if isKind(root, generatorGroup, "ArtifactGenerator") {
 			f.Artifacts = append(f.Artifacts, artifactsOf(root)...)
 			continue

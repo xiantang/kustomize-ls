@@ -265,15 +265,18 @@ func within(path, root string) bool {
 // Canonical resolves symlinks in the longest existing prefix of p, so paths
 // that don't exist yet (the rename target, broken entries) compare
 // consistently with ones that do.
-func Canonical(p string) string {
+func Canonical(p string) string { return canonical(p, filepath.EvalSymlinks) }
+
+func canonical(p string, evalSymlinks func(string) (string, error)) string {
 	p = filepath.Clean(p)
 	var rest []string
 	for {
-		if real, err := filepath.EvalSymlinks(p); err == nil {
+		if real, err := evalSymlinks(p); err == nil {
 			return filepath.Join(append([]string{real}, rest...)...)
 		}
 		parent := filepath.Dir(p)
 		if parent == p {
+			// Even the root doesn't resolve, e.g. a missing Windows drive.
 			return filepath.Join(append([]string{p}, rest...)...)
 		}
 		rest = append([]string{filepath.Base(p)}, rest...)
@@ -448,10 +451,7 @@ func FluxValue(file string, r kustomize.Ref, target, base string) (string, bool)
 		if !ok {
 			return "", false
 		}
-		rel, err := filepath.Rel("/"+b, "/"+t)
-		if err != nil {
-			return "", false
-		}
+		rel, _ := filepath.Rel("/"+b, "/"+t) // can't fail: both are rooted
 		v = filepath.ToSlash(rel)
 		if strings.HasPrefix(old, "./") && !strings.HasPrefix(v, "../") {
 			v = "./" + v

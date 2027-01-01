@@ -32,7 +32,14 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	binPath = filepath.Join(dir, "kustomize-ls")
-	build := exec.Command("go", "build", "-o", binPath, ".")
+	args := []string{"build", "-o", binPath}
+	if mode := testing.CoverMode(); mode != "" && os.Getenv("GOCOVERDIR") != "" {
+		// go test sets GOCOVERDIR and merges what the subprocess records there
+		// into the test's own profile, provided both instrument the same
+		// packages: run with -coverpkg=./... to see main covered.
+		args = append(args, "-cover", "-covermode="+mode)
+	}
+	build := exec.Command("go", append(args, ".")...)
 	build.Stdout, build.Stderr = os.Stderr, os.Stderr
 	if err := build.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "build kustomize-ls:", err)
