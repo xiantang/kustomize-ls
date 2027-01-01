@@ -75,8 +75,5 @@ func (r buildResult) response(ctx context.Context) (protocol.LSPAny, error) {
 		return nil, jsonrpc2.Errorf(jsonrpc2.InternalError, "kustomize build: %v", r.err)
 	}
 	b, err := json.Marshal(string(r.out))
-	if err != nil {
-		return nil, err
-	}
-	return protocol.LSPAny(b), nil
+	return protocol.LSPAny(b), err
 }

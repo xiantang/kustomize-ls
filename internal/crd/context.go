@@ -97,7 +97,8 @@ func unquote(s string) string {
 }
 
 // document returns the lines of the YAML document containing offset, and
-// the index of the line containing offset among them.
+// the index of the line containing offset among them. offset must be within
+// content; its end counts as part of the last line.
 func document(content []byte, offset int) (lines []line, cur int) {
 	text := string(content)
 	start := 0
@@ -113,9 +114,6 @@ func document(content []byte, offset int) (lines []line, cur int) {
 		}
 		all = append(all, parseLine(start, text[start:start+end]))
 		start += end + 1
-	}
-	if curAll < 0 {
-		curAll = len(all) - 1
 	}
 	lo, hi := curAll, curAll
 	for lo > 0 && !all[lo-1].docSep {

@@ -20,11 +20,8 @@ func ToPath(s string) (string, error) {
 	if !u.IsFile() {
 		return "", fmt.Errorf("unsupported uri scheme %q in %q", u.Scheme(), s)
 	}
-	p := u.FsPath()
-	if p == "" {
-		return "", fmt.Errorf("empty path in uri %q", s)
-	}
-	return filepath.Clean(p), nil
+	// FsPath is never empty: parsing resolves an omitted file path to "/".
+	return filepath.Clean(u.FsPath()), nil
 }
 
 // FromPath returns the canonical file:// URI for a filesystem path.

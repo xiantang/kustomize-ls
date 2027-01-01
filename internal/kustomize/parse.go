@@ -179,13 +179,7 @@ func parse(content []byte, newDecoder func(io.Reader) *yaml.Decoder) (f *File, e
 	}
 
 	f = &File{}
-	root := &doc
-	if root.Kind == yaml.DocumentNode {
-		if len(root.Content) == 0 {
-			return f, nil
-		}
-		root = root.Content[0]
-	}
+	root := doc.Content[0] // a decoded document always has a root node
 	if root.Kind != yaml.MappingNode {
 		return f, nil
 	}
