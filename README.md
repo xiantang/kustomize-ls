@@ -1,4 +1,5 @@
 [![CI](https://github.com/xiantang/kustomize-ls/actions/workflows/ci.yml/badge.svg)](https://github.com/xiantang/kustomize-ls/actions/workflows/ci.yml)
+[![Codecov](https://codecov.io/gh/xiantang/kustomize-ls/branch/main/graph/badge.svg)](https://codecov.io/gh/xiantang/kustomize-ls)
 ![Go version](https://img.shields.io/github/go-mod/go-version/xiantang/kustomize-ls)
 ![License](https://img.shields.io/github/license/xiantang/kustomize-ls)
 
