@@ -1,6 +1,9 @@
 package uri
 
-import "testing"
+import (
+	"path/filepath"
+	"testing"
+)
 
 func TestRoundTrip(t *testing.T) {
 	for _, p := range []string{
@@ -27,6 +30,15 @@ func TestToPathDecodesPercentEncoding(t *testing.T) {
 	}
 	if want := "/tmp/café/a b.yaml"; got != want {
 		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func TestToPathImplicitRoot(t *testing.T) {
+	// The URI parser resolves an omitted file path to the root.
+	for _, s := range []string{"file:", "file://", "file:?query", "file:#fragment"} {
+		if got, err := ToPath(s); err != nil || got != filepath.FromSlash("/") {
+			t.Errorf("ToPath(%q) = %q, %v; want root", s, got, err)
+		}
 	}
 }
 

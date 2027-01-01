@@ -73,6 +73,7 @@ func TestStoreKind(t *testing.T) {
 		dir:                           KindDir,
 		f:                             KindFile,
 		unsaved:                       KindFile,
+		os.DevNull:                    KindNone,
 		filepath.Join(dir, "missing"): KindNone,
 	} {
 		if got := s.Kind(path); got != want {

@@ -160,6 +160,10 @@ spec:
           to: "@artifact/"
         - from: "@monorepo/a/**"
           to: "/elsewhere/"
+        - from: "monorepo/a/**"
+          to: "@artifact/"
+        - from: "@monorepo/a/**"
+          to: "@artifact/*/"
     - copy: [{from: "@monorepo/**", to: "@artifact/"}]
 `
 	f := mustParseFlux(t, src)

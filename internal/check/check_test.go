@@ -90,6 +90,14 @@ func TestCheckSyntax(t *testing.T) {
 	}
 }
 
+func TestFluxMalformedSecondDocument(t *testing.T) {
+	src := []byte("kind: Service\n---\nspec: [\n")
+	got := Flux(filepath.Join(t.TempDir(), "flux.yaml"), src, document.NewStore())
+	if len(got) != 1 || got[0].Code != CodeSyntax || got[0].Severity != Error || got[0].Start < len("kind: Service\n---\n") || got[0].End > len(src) {
+		t.Fatalf("expected a syntax error in the second document, got %+v", got)
+	}
+}
+
 func TestLineRange(t *testing.T) {
 	c := []byte("ab\r\ncd\nef")
 	for line, want := range map[int]string{1: "ab", 2: "cd", 3: "ef", 9: ""} {
@@ -97,6 +105,19 @@ func TestLineRange(t *testing.T) {
 		if got := string(c[s:e]); got != want {
 			t.Errorf("line %d = %q, want %q", line, got, want)
 		}
+	}
+}
+
+func TestDescribeChainAbsoluteTargetFromRelativeBase(t *testing.T) {
+	base := "overlay"
+	target := filepath.Join(t.TempDir(), "base")
+	chain := []string{
+		filepath.Join(base, "kustomization.yaml"),
+		filepath.Join(target, "Kustomization"),
+		filepath.Join(base, "kustomization.yaml"),
+	}
+	if got, want := describeChain(base, chain), ". → "+filepath.ToSlash(target)+" → ."; got != want {
+		t.Fatalf("describeChain = %q, want %q", got, want)
 	}
 }
 

@@ -1,7 +1,6 @@
 package crd
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -45,6 +44,10 @@ const maxIssues = 200
 // Strategic-merge directives ($patch, $setElementOrder/..., ...) are
 // skipped. Malformed YAML yields no issues.
 func Validate(content []byte, reg *Registry) (issues []Issue, matched bool) {
+	return validateWithDecoder(content, reg, newYAMLDecoder)
+}
+
+func validateWithDecoder(content []byte, reg *Registry, newDecoder decoderFactory) (issues []Issue, matched bool) {
 	if reg.Len() == 0 {
 		return nil, false
 	}
@@ -54,10 +57,10 @@ func Validate(content []byte, reg *Registry) (issues []Issue, matched bool) {
 		}
 	}()
 	v := &validator{content: content}
-	dec := yaml.NewDecoder(bytes.NewReader(content))
+	decode := newDecoder(content)
 	for {
 		var doc yaml.Node
-		err := dec.Decode(&doc)
+		err := decode(&doc)
 		if errors.Is(err, io.EOF) || err != nil {
 			return v.issues, matched
 		}

@@ -157,7 +157,11 @@ func (f *File) RefAt(offset int) (Ref, bool) {
 // Parse parses the first YAML document of a kustomization file. Later
 // documents are ignored. An empty document yields an empty File. Malformed
 // YAML returns an error; Parse never panics.
-func Parse(content []byte) (f *File, err error) {
+func Parse(content []byte) (*File, error) {
+	return parse(content, yaml.NewDecoder)
+}
+
+func parse(content []byte, newDecoder func(io.Reader) *yaml.Decoder) (f *File, err error) {
 	defer func() {
 		// Defensive: the YAML library must never take the server down.
 		if r := recover(); r != nil {
@@ -166,7 +170,7 @@ func Parse(content []byte) (f *File, err error) {
 	}()
 
 	var doc yaml.Node
-	dec := yaml.NewDecoder(bytes.NewReader(content))
+	dec := newDecoder(bytes.NewReader(content))
 	if err := dec.Decode(&doc); err != nil {
 		if errors.Is(err, io.EOF) {
 			return &File{}, nil

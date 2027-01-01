@@ -61,7 +61,11 @@ func resolveVersion() string {
 	if version != "" {
 		return version
 	}
-	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" {
+	return buildVersion(debug.ReadBuildInfo())
+}
+
+func buildVersion(bi *debug.BuildInfo, ok bool) string {
+	if ok && bi.Main.Version != "" {
 		return bi.Main.Version
 	}
 	return "devel"

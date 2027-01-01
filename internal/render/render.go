@@ -62,7 +62,11 @@ func Build(ctx context.Context, dir string, fsys workspace.FS) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	out, err := resources.AsYaml()
+	return renderYAML(ctx, resources.AsYaml)
+}
+
+func renderYAML(ctx context.Context, asYAML func() ([]byte, error)) ([]byte, error) {
+	out, err := asYAML()
 	if canceled := ctx.Err(); canceled != nil {
 		return nil, canceled
 	}

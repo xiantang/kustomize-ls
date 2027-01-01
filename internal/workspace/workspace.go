@@ -99,9 +99,13 @@ func (ix *Index) sources(ctx context.Context, roots []string, fsys FS, flux bool
 
 // walk lists the kustomization files under root, bounded by maxEntries.
 func walk(ctx context.Context, root string) []string {
+	return walkWith(ctx, root, filepath.WalkDir)
+}
+
+func walkWith(ctx context.Context, root string, walkDir func(string, fs.WalkDirFunc) error) []string {
 	var out []string
 	entries := 0
-	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+	_ = walkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if ctx.Err() != nil {
 			return fs.SkipAll
 		}

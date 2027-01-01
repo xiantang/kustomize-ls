@@ -76,6 +76,18 @@ func TestAtNoContext(t *testing.T) {
 	}
 }
 
+func TestInvalidCursorOffsets(t *testing.T) {
+	src := []byte("patches:\n  - pa")
+	for _, offset := range []int{-1, len(src) + 1} {
+		if _, ok := At(src, offset); ok {
+			t.Errorf("path context for invalid offset %d", offset)
+		}
+		if _, ok := KeyAt(src, offset); ok {
+			t.Errorf("key context for invalid offset %d", offset)
+		}
+	}
+}
+
 func TestCandidates(t *testing.T) {
 	root := t.TempDir()
 	k := filepath.Join(root, "app", "kustomization.yaml")
@@ -123,6 +135,15 @@ func TestCandidates(t *testing.T) {
 	}
 }
 
+func TestDirectlyUnderTopWithoutParent(t *testing.T) {
+	// After deleting the parent line, a comment and sibling alone don't
+	// establish the enclosing mapping.
+	const fragment = "# Helm settings\r\n  chartHome: charts\r\n"
+	if directlyUnderTop([]byte(fragment+"  conf"), len(fragment), 2) {
+		t.Fatal("indented sibling treated as a top-level parent")
+	}
+}
+
 func TestKeyAt(t *testing.T) {
 	cases := []struct {
 		name, src, prefix string
@@ -157,6 +178,10 @@ func TestKeyAt(t *testing.T) {
 	for name, src := range map[string]string{
 		"top-level key":     "pa|",
 		"resources item":    "resources:\n  - pa|",
+		"orphan key":        "  pa|",
+		"missing list item": "patches:\n  pa|",
+		"list in map":       "openapi:\n  - pa|",
+		"nested list item":  "patches:\n  - target:\n      - pa|",
 		"no matching key":   "patches:\n  - tar|",
 		"inside target":     "patches:\n  - target:\n      pa|",
 		"inline patch body": "patches:\n  - patch: |-\n      pa|",
