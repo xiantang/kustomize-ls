@@ -87,7 +87,11 @@ func ParseAny(path string, content []byte) (*File, error) {
 // (apiVersion kustomize.toolkit.fluxcd.io/*, kind Kustomization) among
 // them: spec.path and spec.components. Other documents are ignored.
 // Malformed YAML returns an error; ParseFlux never panics.
-func ParseFlux(content []byte) (f *File, err error) {
+func ParseFlux(content []byte) (*File, error) {
+	return parseFlux(content, yaml.NewDecoder)
+}
+
+func parseFlux(content []byte, newDecoder func(io.Reader) *yaml.Decoder) (f *File, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			f, err = nil, fmt.Errorf("yaml parser panic: %v", r)
@@ -96,7 +100,7 @@ func ParseFlux(content []byte) (f *File, err error) {
 
 	f = &File{}
 	b := &builder{content: content, lines: lineStarts(content), f: f}
-	dec := yaml.NewDecoder(bytes.NewReader(content))
+	dec := newDecoder(bytes.NewReader(content))
 	for {
 		var doc yaml.Node
 		if err := dec.Decode(&doc); err != nil {

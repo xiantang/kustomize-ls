@@ -38,35 +38,45 @@ func (s *Server) ExecuteCommand(ctx context.Context, params *protocol.ExecuteCom
 		return nil, jsonrpc2.Errorf(jsonrpc2.InvalidParams, "%s: %v", CommandBuild, err)
 	}
 
-	type result struct {
-		out []byte
-		err error
-	}
 	ctx, cancel := context.WithTimeoutCause(ctx, buildTimeout, fmt.Errorf("kustomize build: timed out after %s", buildTimeout))
 	defer cancel()
 	if err := context.Cause(ctx); err != nil {
 		return nil, err
 	}
 	// Return promptly even if krusty is inside a non-interruptible transform.
-	ch := make(chan result, 1)
+	ch := make(chan buildResult, 1)
 	go func() {
 		out, err := render.Build(ctx, path, s.store)
-		ch <- result{out, err}
+		ch <- buildResult{out, err}
 	}()
+	return awaitBuild(ctx, ch)
+}
+
+type buildResult struct {
+	out []byte
+	err error
+}
+
+func awaitBuild(ctx context.Context, ch <-chan buildResult) (protocol.LSPAny, error) {
 	select {
 	case r := <-ch:
-		if err := context.Cause(ctx); err != nil {
-			return nil, err
-		}
-		if r.err != nil {
-			return nil, jsonrpc2.Errorf(jsonrpc2.InternalError, "kustomize build: %v", r.err)
-		}
-		b, err := json.Marshal(string(r.out))
-		if err != nil {
-			return nil, err
-		}
-		return protocol.LSPAny(b), nil
+		return r.response(ctx)
 	case <-ctx.Done():
 		return nil, context.Cause(ctx)
 	}
+}
+
+func (r buildResult) response(ctx context.Context) (protocol.LSPAny, error) {
+	// Both select cases may have been ready. Cancellation takes precedence.
+	if err := context.Cause(ctx); err != nil {
+		return nil, err
+	}
+	if r.err != nil {
+		return nil, jsonrpc2.Errorf(jsonrpc2.InternalError, "kustomize build: %v", r.err)
+	}
+	b, err := json.Marshal(string(r.out))
+	if err != nil {
+		return nil, err
+	}
+	return protocol.LSPAny(b), nil
 }

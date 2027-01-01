@@ -123,8 +123,12 @@ func globRoot(pat string) (string, *regexp.Regexp) {
 // walkYAML lists YAML and JSON files under dir whose slash path matches re
 // (all when re is nil), bounded by maxFiles.
 func walkYAML(ctx context.Context, dir string, re *regexp.Regexp) []string {
+	return walkYAMLWith(ctx, dir, re, filepath.WalkDir)
+}
+
+func walkYAMLWith(ctx context.Context, dir string, re *regexp.Regexp, walkDir func(string, fs.WalkDirFunc) error) []string {
 	var out []string
-	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+	_ = walkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if ctx.Err() != nil {
 			return fs.SkipAll
 		}

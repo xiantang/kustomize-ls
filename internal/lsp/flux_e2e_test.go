@@ -288,4 +288,10 @@ func TestFluxUnmappedSources(t *testing.T) {
 	if hover := h.hover(flux, l, c+2); !strings.Contains(hover, "not mapped to this repository") {
 		t.Errorf("hover = %q", hover)
 	}
+	for _, kind := range []string{"OCIRepository", "Bucket"} {
+		l, c := pos(t, flux, "./"+strings.ToLower(kind))
+		if hover := h.hover(flux, l, c+2); !strings.Contains(hover, kind+" `x` may come from elsewhere") {
+			t.Errorf("%s hover = %q", kind, hover)
+		}
+	}
 }

@@ -71,6 +71,19 @@ func TestResource(t *testing.T) {
 	}
 }
 
+func TestInvalidDirectoryReferences(t *testing.T) {
+	root := t.TempDir()
+	for value, want := range map[string]error{
+		"file:////ambiguous":       ErrInvalid,
+		"git@example.invalid:repo": ErrRemote,
+		"  ":                       ErrInvalid,
+	} {
+		if path, err := Dir(root, value, document.NewStore()); path != "" || !errors.Is(err, want) {
+			t.Errorf("Dir(%q) = %q, %v; want no path and %v", value, path, err, want)
+		}
+	}
+}
+
 func TestResourceLocalWinsOverRemoteLookalike(t *testing.T) {
 	root := t.TempDir()
 	write(t, filepath.Join(root, "github.com", "org", "kustomization.yaml"), "")

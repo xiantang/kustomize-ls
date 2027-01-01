@@ -37,7 +37,17 @@ func Parse(path string, content []byte) []*Definition {
 	return parse(context.Background(), path, content)
 }
 
-func parse(ctx context.Context, path string, content []byte) (defs []*Definition) {
+type decoderFactory func([]byte) func(any) error
+
+func newYAMLDecoder(content []byte) func(any) error {
+	return yaml.NewDecoder(bytes.NewReader(content)).Decode
+}
+
+func parse(ctx context.Context, path string, content []byte) []*Definition {
+	return parseWithDecoder(ctx, path, content, newYAMLDecoder)
+}
+
+func parseWithDecoder(ctx context.Context, path string, content []byte, newDecoder decoderFactory) (defs []*Definition) {
 	if ctx.Err() != nil || !bytes.Contains(content, []byte("CustomResourceDefinition")) {
 		return nil
 	}
@@ -46,10 +56,10 @@ func parse(ctx context.Context, path string, content []byte) (defs []*Definition
 			defs = nil
 		}
 	}()
-	dec := yaml.NewDecoder(bytes.NewReader(content))
+	decode := newDecoder(content)
 	for ctx.Err() == nil {
 		var doc yaml.Node
-		err := dec.Decode(&doc)
+		err := decode(&doc)
 		if errors.Is(err, io.EOF) || err != nil {
 			return defs
 		}
